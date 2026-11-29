@@ -193,6 +193,8 @@ let clipboardLastPrompt = '';
 let clipboardLastPromptAt = 0;
 let clipboardCheckBusy = false;
 let pendingDownloadPrompt = null;
+/* yt-dlp page waiting for the user to pick a quality. */
+let pendingYtdlpFormats = null;
 let contextMenuTarget = null;
 let tabMedia = {};
 let tabDownloadIndex = {};
@@ -291,6 +293,11 @@ const dom = {
   downloadPromptDomain: $('downloadPromptDomain'),
   downloadPromptCancel: $('downloadPromptCancel'),
   downloadPromptConfirm: $('downloadPromptConfirm'),
+  ytdlpFormatsSheet: $('ytdlpFormatsSheet'),
+  ytdlpFormatsBackdrop: $('ytdlpFormatsBackdrop'),
+  ytdlpFormatsName: $('ytdlpFormatsName'),
+  ytdlpFormatsList: $('ytdlpFormatsList'),
+  ytdlpFormatsCancel: $('ytdlpFormatsCancel'),
   dlMenuSheet: $('dlMenuSheet'),
   dlMenuBackdrop: $('dlMenuBackdrop'),
   dlMenuIcon: $('dlMenuIcon'),
@@ -2706,6 +2713,91 @@ async function confirmDownloadPrompt() {
   } catch (error) {
     toast('Could not start the download');
   }
+}
+
+/* ------------------------------------------------- yt-dlp quality picker */
+
+/* Native runs yt-dlp over the page and hands back every format it can see, so
+ * the user picks a resolution instead of always getting "best". */
+function openYtdlpFormats(data) {
+  const url = String((data && data.url) || '');
+  if (!isHttpUrl(url)) return;
+  const formats = Array.isArray(data && data.formats) ? data.formats : [];
+  pendingYtdlpFormats = {
+    url,
+    title: String((data && data.title) || ''),
+    tabId: Number((data && data.tabId) || activeTabId)
+  };
+  if (dom.ytdlpFormatsName) {
+    dom.ytdlpFormatsName.textContent = pendingYtdlpFormats.title || hostOf(url) || 'Video';
+  }
+  if (dom.ytdlpFormatsList) {
+    dom.ytdlpFormatsList.textContent = '';
+    /* "Best" stays first: most people never want to think about codecs. */
+    const rows = [
+      { id: 'bestvideo+bestaudio/best', resolution: 'Best', ext: '', size: 0, video: true, audio: true }
+    ].concat(formats);
+    rows.forEach((format) => dom.ytdlpFormatsList.appendChild(ytdlpFormatRow(format)));
+  }
+  overlays.add('ytdlpFormats');
+  if (dom.ytdlpFormatsSheet) {
+    dom.ytdlpFormatsSheet.classList.add('open');
+    dom.ytdlpFormatsSheet.setAttribute('aria-hidden', 'false');
+  }
+  if (dom.ytdlpFormatsBackdrop) dom.ytdlpFormatsBackdrop.classList.add('open');
+  syncNativeVisibility();
+}
+
+function ytdlpFormatRow(format) {
+  const row = document.createElement('button');
+  row.type = 'button';
+  row.className = 'ytdlp-row';
+  row.setAttribute('role', 'option');
+  row.setAttribute('aria-selected', 'false');
+  const quality = String(format.resolution || '');
+  const label = document.createElement('span');
+  label.className = 'ytdlp-res';
+  if (!quality || quality === 'audio only') label.textContent = format.audio && !format.video ? 'Audio' : 'Best';
+  else label.textContent = quality.replace('x', '\u00d7');
+  const meta = document.createElement('span');
+  meta.className = 'ytdlp-meta';
+  const bits = [];
+  if (format.ext) bits.push(String(format.ext).toUpperCase());
+  if (Number(format.size) > 0) bits.push(formatBytes(Number(format.size)));
+  if (format.video && !format.audio) bits.push('no audio');
+  meta.textContent = bits.join(' \u00b7 ') || 'Video + audio';
+  row.appendChild(label);
+  row.appendChild(meta);
+  row.addEventListener('click', () => startYtdlpFormat(format.id));
+  return row;
+}
+
+function startYtdlpFormat(formatId) {
+  const pending = pendingYtdlpFormats;
+  if (!pending) return;
+  closeYtdlpFormats();
+  callPlugin('startYtdlpDownload', {
+    url: pending.url,
+    formatId: String(formatId || ''),
+    title: pending.title,
+    tabId: pending.tabId
+  }).then(() => {
+    toast('Downloading\u2026');
+    if (dashboardActive) refreshDashboardDownloads();
+    else fetchDownloads();
+  }).catch(() => toast('Could not start the download'));
+}
+
+function closeYtdlpFormats() {
+  const wasOpen = overlays.has('ytdlpFormats');
+  overlays.delete('ytdlpFormats');
+  pendingYtdlpFormats = null;
+  if (dom.ytdlpFormatsSheet) {
+    dom.ytdlpFormatsSheet.classList.remove('open');
+    dom.ytdlpFormatsSheet.setAttribute('aria-hidden', 'true');
+  }
+  if (dom.ytdlpFormatsBackdrop) dom.ytdlpFormatsBackdrop.classList.remove('open');
+  if (wasOpen) syncNativeVisibility();
 }
 
 /* ------------------------------------------------------ Long-press menu */
@@ -5512,6 +5604,8 @@ function attachUiListeners() {
   if (dom.downloadPromptCancel) dom.downloadPromptCancel.addEventListener('click', closeDownloadPrompt);
   if (dom.downloadPromptConfirm) dom.downloadPromptConfirm.addEventListener('click', confirmDownloadPrompt);
   if (dom.downloadPromptBackdrop) dom.downloadPromptBackdrop.addEventListener('click', closeDownloadPrompt);
+  if (dom.ytdlpFormatsCancel) dom.ytdlpFormatsCancel.addEventListener('click', closeYtdlpFormats);
+  if (dom.ytdlpFormatsBackdrop) dom.ytdlpFormatsBackdrop.addEventListener('click', closeYtdlpFormats);
   if (dom.dlMenuBackdrop) dom.dlMenuBackdrop.addEventListener('click', closeDownloadMenu);
   if (dom.dlMenuList) {
     dom.dlMenuList.addEventListener('click', (event) => {
@@ -6192,6 +6286,12 @@ function attachNativeListeners() {
     if (pct) pct.textContent = percent + '%';
   });
 
+  /* yt-dlp listed the formats of a page the sniffer could not stream. */
+  listen('ytdlpFormatsFound', (data) => {
+    if (!data || !data.url) return;
+    openYtdlpFormats(data);
+  });
+
   listen('downloadFinished', (data) => {
     if (data && typeof data.id === 'number') {
       const item = downloadsCache.find((entry) => Number(entry.id) === data.id);
@@ -6223,6 +6323,10 @@ function handleBack() {
   }
   if (overlays.has('downloadMenu')) {
     closeDownloadMenu();
+    return true;
+  }
+  if (overlays.has('ytdlpFormats')) {
+    closeYtdlpFormats();
     return true;
   }
   if (overlays.has('downloadPrompt')) {

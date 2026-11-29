@@ -323,6 +323,23 @@
       </div>
     </section>
 
+    <!-- yt-dlp qualities for a page that has no stream of its own -->
+    <div id="ytdlpFormatsBackdrop" class="backdrop"></div>
+    <section id="ytdlpFormatsSheet" class="sheet prompt-sheet ytdlp-sheet" role="dialog" aria-modal="true" aria-label="Choose quality" aria-hidden="true">
+      <div class="sheet-handle"></div>
+      <div class="prompt-head">
+        <span class="prompt-icon" aria-hidden="true">
+          <svg class="icon" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3z"/></svg>
+        </span>
+        <h2 class="prompt-title">Choose quality</h2>
+      </div>
+      <p id="ytdlpFormatsName" class="ytdlp-name">Video</p>
+      <div id="ytdlpFormatsList" class="ytdlp-list" role="listbox" aria-label="Available formats"></div>
+      <div class="prompt-actions">
+        <button id="ytdlpFormatsCancel" class="prompt-btn is-secondary" type="button">Cancel</button>
+      </div>
+    </section>
+
     <!-- Add a Quick Access shortcut. Used by both the dashboard and the new tab page. -->
     <div id="quickAddBackdrop" class="backdrop"></div>
     <section id="quickAddSheet" class="sheet quick-add-sheet" role="dialog" aria-modal="true" aria-label="Add shortcut" aria-hidden="true">

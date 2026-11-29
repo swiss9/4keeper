@@ -96,6 +96,9 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.FileOutputStream;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
@@ -235,196 +238,26 @@ public class EmbeddedWebViewPlugin extends Plugin {
             + "for(var l=0;l<a.length&&out.length<8;l++){var h=a[l].href;var hk=kind(h||'');if(hk)add(h,hk);}"
             + "return out.slice(0,8);})()";
 
-    /* Quetta-style media sniffer, drawn inside the page so it belongs to the tab
-     * that found the media. Everything is built with JS and inline styles: a
-     * <style> block is dropped by a strict CSP, and a shadow root keeps page
-     * stylesheets from repainting the sheet. */
-    private static final String SNIFFER_JS =
-        "(function(){try{"
-            + "if(window.__4kSniffer)return;"
-            + "var tk='__4K_TOKEN__';"
-            + "var d=document;"
-            + "var host=d.createElement('div');"
-            + "host.id='4k-sniffer';"
-            + "host.style.cssText='position:fixed;right:0;bottom:0;width:0;height:0;z-index:2147483647';"
-            + "if(!host.attachShadow)return;"
-            + "var root=host.attachShadow({mode:'open'});"
-            + "var fab=d.createElement('button');"
-            + "fab.type='button';"
-            + "fab.setAttribute('aria-label','Media on this page');"
-            + "fab.style.cssText='position:fixed;right:16px;bottom:92px;width:48px;height:48px;border:0;"
-            + "border-radius:50%;background:#fafafa;color:#09090b;display:none;align-items:center;"
-            + "justify-content:center;box-shadow:0 6px 18px rgba(0,0,0,.45);cursor:pointer;padding:0;"
-            + "font:700 22px/1 system-ui,sans-serif';"
-            + "fab.textContent='\\u2193';"
-            + "var badge=d.createElement('span');"
-            + "badge.style.cssText='position:absolute;top:-3px;right:-3px;min-width:18px;height:18px;"
-            + "border-radius:9px;background:#09090b;color:#fafafa;font:700 10px/18px system-ui,sans-serif;"
-            + "text-align:center;padding:0 4px;box-sizing:border-box';"
-            + "fab.appendChild(badge);"
-            + "var scrim=d.createElement('div');"
-            + "scrim.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.5);opacity:0;"
-            + "pointer-events:none;transition:opacity .18s;z-index:2147483646';"
-            + "var sheet=d.createElement('div');"
-            + "sheet.setAttribute('role','dialog');"
-            + "sheet.setAttribute('aria-label','Media on this page');"
-            + "sheet.style.cssText='position:fixed;left:8px;right:8px;bottom:8px;max-height:62vh;"
-            + "overflow:auto;background:#121212;color:#fafafa;border:1px solid #27272a;border-radius:16px;"
-            + "padding:12px 14px 16px;transform:translateY(130%);transition:transform .22s ease;"
-            + "z-index:2147483647;font-family:system-ui,-apple-system,sans-serif;"
-            + "box-shadow:0 18px 50px rgba(0,0,0,.55);box-sizing:border-box';"
-            + "var head=d.createElement('div');"
-            + "head.style.cssText='display:flex;align-items:center;justify-content:space-between;padding:4px 4px 8px';"
-            + "var title=d.createElement('div');"
-            + "title.textContent='Media on this page';"
-            + "title.style.cssText='font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#a1a1aa';"
-            + "var close=d.createElement('button');"
-            + "close.type='button';"
-            + "close.textContent='Close';"
-            + "close.style.cssText='border:0;background:transparent;color:#fafafa;font-size:12px;font-weight:600;padding:6px 8px;cursor:pointer';"
-            + "head.appendChild(title);head.appendChild(close);"
-            + "var list=d.createElement('div');"
-            + "sheet.appendChild(head);sheet.appendChild(list);"
-            + "root.appendChild(fab);root.appendChild(scrim);root.appendChild(sheet);"
-            + "(d.body||d.documentElement).appendChild(host);"
-            + "var items=[];"
-            + "function openSheet(){scrim.style.opacity='1';scrim.style.pointerEvents='auto';sheet.style.transform='translateY(0)';}"
-            + "function closeSheet(){scrim.style.opacity='0';scrim.style.pointerEvents='none';sheet.style.transform='translateY(130%)';}"
-            + "function clear(n){while(n.firstChild)n.removeChild(n.firstChild);}"
-            + "function nameOf(u){try{var n=decodeURIComponent(u.split('#')[0].split('?')[0].split('/').pop()||'');"
-            + "return n||u;}catch(e){return u;}}"
-            + "function qualityOf(u,k){"
-            + "var m=u.match(/(\\d{3,4})x(\\d{3,4})/);"
-            + "if(m)return m[2]+'p';"
-            + "m=u.match(/(2160|1440|1080|720|480|360)p/i);"
-            + "if(m)return m[1]+'p';"
-            + "if(/4k|uhd/i.test(u))return '4K';"
-            + "if(k==='hls')return 'HLS';"
-            + "if(k==='dash')return 'DASH';"
-            + "if(k==='audio')return 'AUDIO';"
-            + "return 'VIDEO';}"
-            + "function pageTitle(){var t=(d.title||'').trim();"
-            + "if(t)return t;try{return new URL(location.href).hostname;}catch(e){return location.href;}}"
-            /* The player knows the real frame size; the URL usually does not. */
-            + "function resOf(u){"
-            + "var v=d.querySelectorAll('video');"
-            + "for(var i=0;i<v.length;i++){var el=v[i];if(!el.videoWidth)continue;"
-            + "var s=el.currentSrc||el.src||'';"
-            + "if(!u||s===u||el.getAttribute('src')===u)return el.videoWidth+'\\u00d7'+el.videoHeight;}"
-            + "return '';}"
-            + "function posterFor(u){"
-            + "var v=d.querySelectorAll('video');"
-            + "for(var i=0;i<v.length;i++){var s=v[i].currentSrc||v[i].src||'';"
-            + "if(s&&(s===u||v[i].getAttribute('src')===u))return v[i].poster||'';}"
-            + "return '';}"
-            /* yt-dlp handles the sites that build their media inside their own
-             * player, where nothing downloadable can be sniffed. */
-            + "function isYtdlp(u){try{var h=new URL(u).hostname.toLowerCase();"
-            + "return /(^|\\.)(youtube\\.com|youtu\\.be|twitter\\.com|x\\.com|instagram\\.com|tiktok\\.com)$/.test(h);}"
-            + "catch(e){return false;}}"
-            + "function row(item){"
-            + "var r=d.createElement('div');"
-            + "r.style.cssText='display:flex;align-items:center;gap:10px;padding:10px 4px;border-top:1px solid #1f1f22';"
-            + "var thumb=d.createElement('div');"
-            + "thumb.style.cssText='flex:0 0 auto;width:46px;height:46px;border-radius:10px;overflow:hidden;"
-            + "background:#1e1e1e;display:flex;align-items:center;justify-content:center;"
-            + "font:700 10px system-ui,sans-serif;color:#a1a1aa';"
-            + "var poster=posterFor(item.url);"
-            + "if(poster){var img=d.createElement('img');img.src=poster;img.alt='';"
-            + "img.style.cssText='width:100%;height:100%;object-fit:cover';thumb.appendChild(img);}"
-            + "else{thumb.textContent=item.kind==='audio'?'AUD':'VID';}"
-            + "var meta=d.createElement('div');"
-            + "meta.style.cssText='flex:1 1 auto;min-width:0';"
-            + "var isPage=item.kind==='page';"
-            + "var res=resOf(isPage?'':item.url);"
-            + "var name=d.createElement('div');"
-            + "name.textContent=isPage?pageTitle():nameOf(item.url);"
-            + "name.style.cssText='font-size:14px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis';"
-            + "var sub=d.createElement('div');"
-            + "var q=res||(isPage?'Full page':qualityOf(item.url,item.kind));"
-            + "sub.textContent=isPage?q+' \\u00b7 yt-dlp':q+' \\u00b7 '+(item.kind==='audio'?'Audio':'Video');"
-            + "sub.style.cssText='font-size:11px;color:#a1a1aa;margin-top:2px';"
-            + "meta.appendChild(name);meta.appendChild(sub);"
-            + "var acts=d.createElement('div');"
-            + "acts.style.cssText='flex:0 0 auto;display:flex;flex-direction:column;gap:6px';"
-            + "var play=d.createElement('button');"
-            + "play.type='button';play.textContent='Play';"
-            + "play.style.cssText='border:1px solid #3f3f46;border-radius:9px;background:transparent;color:#fafafa;"
-            + "font:600 11px system-ui,sans-serif;padding:6px 10px;cursor:pointer';"
-            + "play.onclick=function(e){e.stopPropagation();closeSheet();"
-            + "try{window.FourKeeperHost.playMedia(item.url,item.kind||'video',tk);}catch(err){}};"
-            + "var isHls=item.kind==='hls';"
-            + "var dl=d.createElement('button');"
-            + "dl.type='button';dl.textContent=isHls?'Download Video (HLS)':'Download';"
-            + "dl.style.cssText='border:0;border-radius:9px;background:#fafafa;color:#09090b;"
-            + "font:700 11px system-ui,sans-serif;padding:7px 10px;cursor:pointer;white-space:nowrap';"
-            + "dl.onclick=function(e){e.stopPropagation();closeSheet();"
-            + "try{if(isHls)window.FourKeeperHost.downloadHls(item.url,tk);"
-            + "else window.FourKeeperHost.downloadMedia(item.url,item.kind||'video',tk);}catch(err){}};"
-            + "if(!isPage)acts.appendChild(play);"
-            + "if(!isPage)acts.appendChild(dl);"
-            + "if(isPage||isYtdlp(item.url)){"
-            + "var yt=d.createElement('button');"
-            + "yt.type='button';yt.textContent='Download via yt-dlp';"
-            + "yt.style.cssText='border:1px solid #3f3f46;border-radius:9px;background:transparent;"
-            + "color:#fafafa;font:700 11px system-ui,sans-serif;padding:7px 10px;cursor:pointer;white-space:nowrap';"
-            + "yt.onclick=function(e){e.stopPropagation();closeSheet();"
-            + "try{window.FourKeeperHost.downloadYtdlp(item.url,tk,pageTitle());}catch(err){}};"
-            + "acts.appendChild(yt);}"
-            + "r.appendChild(thumb);r.appendChild(meta);r.appendChild(acts);"
-            + "return r;}"
-            + "function render(){"
-            + "clear(list);"
-            /* A page with a <video> in it is worth offering even when nothing
-             * was sniffed: yt-dlp can still take the page. */
-            + "var page=isYtdlp(location.href)||!!d.querySelector('video');"
-            + "if(page)list.appendChild(row({url:location.href,kind:'page'}));"
-            + "if(!items.length){if(!page){fab.style.display='none';closeSheet();return;}"
-            + "badge.textContent='1';fab.style.display='flex';return;}"
-            + "badge.textContent=String(items.length);"
-            + "fab.style.display='flex';"
-            + "for(var i=0;i<items.length;i++)list.appendChild(row(items[i]));}"
-            + "fab.onclick=function(){openSheet();};"
-            + "scrim.onclick=closeSheet;"
-            + "close.onclick=closeSheet;"
-            /* The sheet only ever shows streams: thumbnails, hover previews and
-             * sprite sheets are dropped, and a player's variant playlists are
-             * reduced to the one HLS entry the page asked for first. */
-            + "function clean(next){"
-            + "var seen={},out=[],hls=0;"
-            + "if(!Array.isArray(next))return out;"
-            + "for(var i=0;i<next.length;i++){var it=next[i];if(!it||!it.url)continue;"
-            + "var u=String(it.url);if(seen[u])continue;"
-            + "var low=u.toLowerCase();"
-            + "if(low.indexOf('thumb')>=0||low.indexOf('preview')>=0||low.indexOf('sprite')>=0"
-            + "||low.indexOf('poster')>=0)continue;"
-            /* Ad creative is media too: a pre-roll or banner video is never the
-             * stream the user opened the page for. */
-            + "if(/doubleclick|googlesyndication|\\/ads?\\/|\\/banners?\\/|pagead/.test(low))continue;"
-            + "if(it.kind==='hls'){if(hls)continue;hls=1;}"
-            + "seen[u]=1;out.push(it);}"
-            + "return out;}"
-            + "window.__4kSniffer={update:function(next){items=clean(next);render();}};"
-            /* YouTube, X and friends swap the document without a page load, so
-             * onPageFinished never fires again. Keep the button attached and
-             * redraw the page row when only the URL changed. */
-            + "var lastHref=location.href;"
-            + "setInterval(function(){try{"
-            + "if(!host.isConnected&&(d.body||d.documentElement)){(d.body||d.documentElement).appendChild(host);}"
-            + "if(location.href!==lastHref){lastHref=location.href;render();setTimeout(render,2000);}"
-            /* A player that appears after the first render (SPA, lazy iframe)
-             * still gets the button. */
-            + "else if(fab.style.display==='none'&&d.querySelector('video')){render();}"
-            + "}catch(e){}},1000);"
-            + "try{if(!window.matchMedia||!window.matchMedia('(prefers-reduced-motion: reduce)').matches){"
-            + "fab.animate([{transform:'scale(1)'},{transform:'scale(1.06)'},{transform:'scale(1)'}],"
-            + "{duration:2400,iterations:Infinity,easing:'ease-in-out'});}}catch(e){}"
-            + "}catch(e){}})();";
+    /* Quetta-style media sniffer: the UI lives in assets/4k-sniffer.js so the
+     * shadow-DOM markup stays readable, and the token is only substituted at
+     * injection time, so the page never holds it as a string it can read. */
+    private String snifferScript = null;
 
-    /* Token is filled in at injection time, so the page only ever sees a
-     * closure holding it, never the value itself. */
     private String snifferJs() {
-        return SNIFFER_JS.replace("__4K_TOKEN__", secretToken);
+        if (snifferScript == null) snifferScript = assetScript("4k-sniffer.js");
+        return snifferScript.replace("__4K_TOKEN__", secretToken);
+    }
+
+    private String assetScript(String name) {
+        try (InputStream in = getContext().getAssets().open(name)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = in.read(buffer)) != -1) out.write(buffer, 0, read);
+            return out.toString("UTF-8");
+        } catch (Exception error) {
+            return "";
+        }
     }
 
     private static final String[] TRACKER_HOSTS = new String[] {
@@ -787,15 +620,14 @@ public class EmbeddedWebViewPlugin extends Plugin {
         cookiesMode = prefs.getString("cookiesMode", "all");
 
         adBlockManager = new AdBlockManager(getContext(), getContext().getFilesDir());
-        /* Parsed before any page exists: the WebView starts asking for
-         * sub-resources as soon as the first tab loads, and a list that is
-         * still being read would leave the first page unblocked. One pass over
-         * the bundled ~81k hosts costs a fraction of a second at boot. */
-        adBlockManager.loadListsFromDisk();
-
         downloadExecutor = Executors.newFixedThreadPool(4);
         probeExecutor = Executors.newSingleThreadExecutor();
         ytdlpExecutor = Executors.newSingleThreadExecutor();
+        /* Reading the bundled ~81k hosts on the UI thread delayed the bridge, and
+         * with it the first frame. It now runs next to the download bookkeeping
+         * and is in place long before the first page asks for a sub-resource. */
+        AdBlockManager manager = adBlockManager;
+        downloadExecutor.execute(manager::loadListsFromDisk);
         /* Unpacking python and ffmpeg takes seconds on first launch, so it runs
          * once on the yt-dlp thread instead of delaying the bridge. */
         ytdlpExecutor.execute(() -> {
@@ -1170,7 +1002,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             if (activity == null) return;
             final String target = url;
             final String title = titleText == null ? "" : titleText.trim();
-            activity.runOnUiThread(() -> startYtdlpDownload(target, tabId, title));
+            activity.runOnUiThread(() -> startYtdlpDownload(target, tabId, title, null));
         }
 
         @JavascriptInterface
@@ -2355,7 +2187,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 Tab tab = getActiveTab();
                 if (tab != null) {
                     try {
-                        tab.view.evaluateJavascript(SNIFFER_JS, null);
+                        tab.view.evaluateJavascript(snifferJs(), null);
                     } catch (Exception ignored) {
                     }
                 }
@@ -2543,18 +2375,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
     }
 
     private String readingHelperScript() {
-        if (readingHelperScript != null) return readingHelperScript;
-        try (InputStream in = getContext().getAssets().open("4k-reading.js")) {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            byte[] buffer = new byte[8192];
-            int read;
-            while ((read = in.read(buffer)) != -1) {
-                out.write(buffer, 0, read);
-            }
-            readingHelperScript = out.toString("UTF-8");
-        } catch (Exception error) {
-            readingHelperScript = "";
-        }
+        if (readingHelperScript == null) readingHelperScript = assetScript("4k-reading.js");
         return readingHelperScript;
     }
 
@@ -3356,7 +3177,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
      * build their media inside their own player, so there is no stream URL to
      * sniff: yt-dlp picks the best video+audio pair and ffmpeg merges them.
      */
-    private void startYtdlpDownload(String url, int sourceTabId, String title) {
+    private void startYtdlpDownload(String url, int sourceTabId, String title, String formatId) {
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             toast("Only http(s) pages can be downloaded.");
             return;
@@ -3364,6 +3185,12 @@ public class EmbeddedWebViewPlugin extends Plugin {
         ExecutorService executor = ytdlpExecutor;
         if (executor == null) {
             toast("The downloader is not ready yet.");
+            return;
+        }
+        /* No format chosen yet: list them and let the sheet pick. The probe only
+         * simulates, so it costs one extractor run and no bytes. */
+        if (formatId == null) {
+            probeYtdlpFormats(url, sourceTabId, title);
             return;
         }
         File dir = getContext().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
@@ -3426,7 +3253,13 @@ public class EmbeddedWebViewPlugin extends Plugin {
             try {
                 ensureYtdlp();
                 YoutubeDLRequest request = new YoutubeDLRequest(url);
-                request.addOption("-f", "bestvideo+bestaudio/best");
+                /* A picked video-only format needs the audio track merged in;
+                 * "/<id>" keeps a plain format working when it has one. */
+                request.addOption("-f", formatId.indexOf('+') >= 0 || formatId.indexOf('/') >= 0
+                    ? formatId
+                    : formatId + "+bestaudio/" + formatId);
+                File cookies = ytdlpCookies(url);
+                if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
                 request.addOption("-o", new File(job, "%(title)s.%(ext)s").getAbsolutePath());
                 /* One tap on a watch page must not queue its whole playlist. */
                 request.addOption("--no-playlist");
@@ -3496,6 +3329,124 @@ public class EmbeddedWebViewPlugin extends Plugin {
             notifyListeners("downloadFinished", finished);
             if (downloadNotifications) toast("Downloaded " + output.getName());
         });
+    }
+
+    /** One line per format; tabs keep "audio only" and "1920x1080" parseable. */
+    private static final String YTDLP_FORMAT_TEMPLATE =
+        "%(format_id)s\t%(ext)s\t%(resolution)s\t%(filesize,filesize_approx)s\t%(vcodec)s\t%(acodec)s";
+
+    /* yt-dlp needs the browser cookies for age gates, region locks and
+     * member-only formats, and the WebView already holds them for this site.
+     * Netscape format: domain, subdomains, path, secure, expiry, name, value. */
+    private File ytdlpCookies(String url) {
+        try {
+            String host = Uri.parse(url).getHost();
+            String header = CookieManager.getInstance().getCookie(url);
+            if (host == null || header == null || header.isEmpty()) return null;
+            long expires = System.currentTimeMillis() / 1000L + 86400L * 30L;
+            StringBuilder text = new StringBuilder("# Netscape HTTP Cookie File\n");
+            for (String pair : header.split(";")) {
+                int equals = pair.indexOf('=');
+                if (equals <= 0) continue;
+                String name = pair.substring(0, equals).trim();
+                if (name.isEmpty()) continue;
+                text.append(host.startsWith(".") ? host : "." + host).append('\t')
+                    .append("TRUE\t/\tFALSE\t").append(expires).append('\t')
+                    .append(name).append('\t').append(pair.substring(equals + 1).trim()).append('\n');
+            }
+            File file = new File(getContext().getCacheDir(), "ytdlp_cookies.txt");
+            try (Writer writer = new OutputStreamWriter(new FileOutputStream(file), "UTF-8")) {
+                writer.write(text.toString());
+            }
+            return file;
+        } catch (Exception error) {
+            return null;
+        }
+    }
+
+    /* Lists the formats of a page so the sheet can offer resolutions instead of
+     * guessing "best". --print implies --simulate, so nothing is downloaded, and
+     * a template keeps the output stable: the -F table's columns are not. */
+    private void probeYtdlpFormats(String url, int sourceTabId, String title) {
+        ExecutorService executor = ytdlpExecutor;
+        if (executor == null) {
+            toast("The downloader is not ready yet.");
+            return;
+        }
+        executor.execute(() -> {
+            JSArray formats = new JSArray();
+            String error = null;
+            try {
+                ensureYtdlp();
+                YoutubeDLRequest request = new YoutubeDLRequest(url);
+                request.addOption("--no-playlist");
+                request.addOption("--no-warnings");
+                File cookies = ytdlpCookies(url);
+                if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
+                request.addOption("--print", YTDLP_FORMAT_TEMPLATE);
+                YoutubeDLResponse response = YoutubeDL.getInstance().execute(request, null, null);
+                if (response.getExitCode() == 0) formats = parseYtdlpFormats(response.getOut());
+                else error = firstLine(response.getErr());
+            } catch (Exception failure) {
+                error = failure.getMessage() == null ? "unknown error" : failure.getMessage();
+            }
+            if (formats.length() == 0) {
+                /* Nothing to choose from: fall back to the old best-effort pick
+                 * instead of an error the user cannot act on. */
+                Log.d(TAG, "yt-dlp formats failed: " + url + " " + error);
+                startYtdlpDownload(url, sourceTabId, title, "bestvideo+bestaudio/best");
+                return;
+            }
+            JSObject data = new JSObject();
+            data.put("url", url);
+            data.put("title", title == null ? "" : title);
+            data.put("tabId", sourceTabId);
+            data.put("formats", formats);
+            notifyListeners("ytdlpFormatsFound", data);
+        });
+    }
+
+    /* "NA" is what yt-dlp prints for an unknown size or codec, and an error line
+     * starts with the extractor name, so both are skipped. */
+    private static JSArray parseYtdlpFormats(String out) {
+        JSArray formats = new JSArray();
+        if (out == null) return formats;
+        for (String line : out.split("\n")) {
+            String[] parts = line.split("\t");
+            if (parts.length < 6) continue;
+            String id = parts[0].trim();
+            if (id.isEmpty() || "NA".equals(id) || id.startsWith("[")) continue;
+            long size = 0L;
+            try {
+                size = Long.parseLong(parts[3].trim());
+            } catch (Exception ignored) {
+            }
+            JSObject format = new JSObject();
+            format.put("id", id);
+            format.put("ext", parts[1].trim());
+            format.put("resolution", parts[2].trim());
+            format.put("size", size);
+            format.put("video", !"none".equalsIgnoreCase(parts[4].trim()));
+            format.put("audio", !"none".equalsIgnoreCase(parts[5].trim()));
+            formats.put(format);
+        }
+        return formats;
+    }
+
+    /** Starts the download for the format the sheet picked. */
+    @PluginMethod
+    public void startYtdlpDownload(PluginCall call) {
+        String url = call.getString("url", "");
+        if (url == null || url.isEmpty()) {
+            call.reject("Missing URL.");
+            return;
+        }
+        String formatId = call.getString("formatId", "");
+        String title = call.getString("title", "");
+        Integer tab = call.getInt("tabId");
+        startYtdlpDownload(url, tab == null ? activeTabId : tab, title,
+            formatId == null || formatId.isEmpty() ? null : formatId);
+        call.resolve();
     }
 
     /* --print after_move:filepath prints the finished path on its own line, so
@@ -3570,7 +3521,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         /* A watch page has no stream of its own, so the plain downloader would
          * save the HTML player as a video. yt-dlp extracts the real file. */
         if (isYtdlpPage(url)) {
-            startYtdlpDownload(url, sourceTabId, filename);
+            startYtdlpDownload(url, sourceTabId, filename, null);
             return true;
         }
         File dir = getContext().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);

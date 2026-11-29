@@ -98,6 +98,11 @@ public class MediaPlaybackService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        /* Android kills a foreground service that has not called startForeground()
+         * within ~5s of startForegroundService(), and creating the player plus
+         * the media session can be slow on a cold start. The bare notification
+         * goes up first so the service is legal whatever happens next. */
+        goForeground();
         ExoPlayer active = getPlayer();
         if (session == null) {
             try {
@@ -109,6 +114,8 @@ public class MediaPlaybackService extends Service {
                  * playing, only the lock-screen controls are missing. */
             }
         }
+        /* Second pass: the notification now carries the media session token,
+         * which is what gives it lock-screen controls. */
         goForeground();
         return START_NOT_STICKY;
     }

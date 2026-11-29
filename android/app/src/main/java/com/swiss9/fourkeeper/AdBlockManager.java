@@ -46,10 +46,11 @@ public class AdBlockManager {
 
     /* Ad paths that live on an otherwise innocent domain. A hosts list cannot
      * see them, so the URL itself is checked: /ads/, /banners/, /popunder/ and
-     * /sponsored/ are blocked wherever they appear. The slashes on both sides
-     * keep /downloads/ and /banner-upload/ out of the match. */
+     * /sponsored/ are blocked wherever they appear, including the /ads.js and
+     * /banner.gif forms that carry no trailing slash. A slash before the name
+     * keeps /downloads/ and /banner-upload/ out of the match. */
     private static final Pattern AD_PATH = Pattern.compile(
-        "/(?:ads?|banners?|popunder|sponsored)/",
+        "/(?:ads?|banners?|popunder|sponsored)(?:/|\\.|$)",
         Pattern.CASE_INSENSITIVE
     );
 
@@ -131,8 +132,10 @@ public class AdBlockManager {
     public synchronized boolean isBlocked(String host) {
         if (host == null) return false;
         /* ads.doubleclick.net is blocked by an entry for doubleclick.net: walk
-         * the labels from the left so every parent is tested. */
+         * the labels from the left so every parent is tested. www. is dropped
+         * first, because a list may carry the bare domain only. */
         String lower = host.toLowerCase(Locale.US);
+        if (lower.startsWith("www.")) lower = lower.substring(4);
         int start = 0;
         while (start < lower.length()) {
             if (blockedHosts.contains(lower.substring(start))) return true;

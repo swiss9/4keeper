@@ -35,7 +35,7 @@ import androidx.media3.ui.PlayerView;
  */
 public class VideoPlayerActivity extends Activity {
 
-    public static final String EXTRA_URL = "url";
+    public static final String EXTRA_URL = "video_url";
     public static final String EXTRA_KIND = "kind";
     /** Set by the sniffer's Play button: open straight into the floating window. */
     public static final String EXTRA_PIP = "pip";

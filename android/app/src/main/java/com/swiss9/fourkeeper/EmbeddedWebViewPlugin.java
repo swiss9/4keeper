@@ -1010,21 +1010,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         public void playMedia(String url, String kind, String token) {
             if (!secretToken.equals(token)) return;
             if (url == null || url.isEmpty()) return;
-            Activity activity = getActivity();
-            if (activity == null) return;
-            final String target = url;
-            final String resolved = kind == null ? "" : kind;
-            activity.runOnUiThread(() -> {
-                Intent intent = new Intent(activity, VideoPlayerActivity.class);
-                intent.putExtra(VideoPlayerActivity.EXTRA_URL, target);
-                intent.putExtra(VideoPlayerActivity.EXTRA_KIND, resolved);
-                /* Play floats the video over the page instead of replacing it. */
-                intent.putExtra(VideoPlayerActivity.EXTRA_PIP, true);
-                try {
-                    activity.startActivity(intent);
-                } catch (Exception ignored) {
-                }
-            });
+            openPlayer(url, kind);
         }
 
         /* A watch page has no stream of its own, so Play resolves the progressive
@@ -1033,36 +1019,61 @@ public class EmbeddedWebViewPlugin extends Plugin {
         public void playYtdlp(String url, String token) {
             if (!secretToken.equals(token)) return;
             if (url == null || url.isEmpty()) return;
-            ExecutorService executor = ytdlpExecutor;
-            if (executor == null) {
-                toast("The player is not ready yet.");
+            playYtdlpPage(url);
+        }
+    }
+
+    /** The one place a player intent is built: every entry point names the
+     * activity explicitly, so no intent filter has to resolve it. */
+    private void openPlayer(String url, String kind) {
+        Activity activity = getActivity();
+        if (activity == null || url == null || url.isEmpty()) return;
+        final String target = url;
+        final String resolved = kind == null ? "" : kind;
+        activity.runOnUiThread(() -> {
+            Intent intent = new Intent(activity, VideoPlayerActivity.class);
+            intent.putExtra(VideoPlayerActivity.EXTRA_URL, target);
+            intent.putExtra(VideoPlayerActivity.EXTRA_KIND, resolved);
+            /* Play floats the video over the page instead of replacing it. */
+            intent.putExtra(VideoPlayerActivity.EXTRA_PIP, true);
+            try {
+                activity.startActivity(intent);
+            } catch (Exception error) {
+                Log.e(TAG, "Could not open the player", error);
+                toast("Could not open the player.");
+            }
+        });
+    }
+
+    /* One progressive format carries audio and video; ExoPlayer cannot play a
+     * DASH video+audio pair without a merge, so the stream is resolved first. */
+    private void playYtdlpPage(String page) {
+        ExecutorService executor = ytdlpExecutor;
+        if (executor == null) {
+            toast("The player is not ready yet.");
+            return;
+        }
+        executor.execute(() -> {
+            String stream = null;
+            try {
+                ensureYtdlp();
+                YoutubeDLRequest request = new YoutubeDLRequest(page);
+                request.addOption("--no-playlist");
+                request.addOption("-f", "best[acodec!=none][vcodec!=none]/best");
+                File cookies = ytdlpCookies(page);
+                if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
+                request.addOption("-g");
+                YoutubeDLResponse response = YoutubeDL.getInstance().execute(request, null, null);
+                if (response.getExitCode() == 0) stream = firstHttpLine(response.getOut());
+            } catch (Exception error) {
+                Log.e(TAG, "yt-dlp play failed: " + page, error);
+            }
+            if (stream == null) {
+                toast("No playable stream on this page.");
                 return;
             }
-            final String page = url;
-            executor.execute(() -> {
-                String stream = null;
-                try {
-                    ensureYtdlp();
-                    YoutubeDLRequest request = new YoutubeDLRequest(page);
-                    request.addOption("--no-playlist");
-                    /* One progressive format carries audio and video; ExoPlayer
-                     * cannot play a DASH video+audio pair without a merge. */
-                    request.addOption("-f", "best[acodec!=none][vcodec!=none]/best");
-                    File cookies = ytdlpCookies(page);
-                    if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
-                    request.addOption("-g");
-                    YoutubeDLResponse response = YoutubeDL.getInstance().execute(request, null, null);
-                    if (response.getExitCode() == 0) stream = firstHttpLine(response.getOut());
-                } catch (Exception error) {
-                    Log.e(TAG, "yt-dlp play failed: " + page, error);
-                }
-                if (stream == null) {
-                    toast("No playable stream on this page.");
-                    return;
-                }
-                playMedia(stream, "video", token);
-            });
-        }
+            openPlayer(stream, "video");
+        });
     }
 
     private Tab createTabInternal(String url) {
@@ -1647,6 +1658,22 @@ public class EmbeddedWebViewPlugin extends Plugin {
             /* Destroy on the next turn: destroying inside the load callback
              * aborts the WebView mid-call. */
             popup.postDelayed(popup::destroy, 1000);
+        }
+
+        /**
+         * The page's own fullscreen button (YouTube's zoom) hands WebView a
+         * custom view. Mirroring it here only re-renders the page player, so on a
+         * yt-dlp page the tap opens the native player instead and the page is
+         * told its fullscreen request is over.
+         */
+        @Override
+        public void onShowCustomView(View view, CustomViewCallback callback) {
+            Tab tab = tabs.get(tabId);
+            String page = tab == null ? null : tab.url;
+            /* A plain <video> site would land on a player with no stream. */
+            if (!isYtdlpPage(page)) return;
+            callback.onCustomViewHidden();
+            playYtdlpPage(page);
         }
 
         @Override
@@ -2777,9 +2804,14 @@ public class EmbeddedWebViewPlugin extends Plugin {
         updateCustomRecord(id, status, bytes, total, null);
     }
 
-    /* `file` is the finished output when the job picked its own name (yt-dlp),
-     * so the row can show and open what was actually written. */
     private void updateCustomRecord(long id, String status, long bytes, long total, File file) {
+        updateCustomRecord(id, status, bytes, total, file, null);
+    }
+
+    /* `file` is the finished output when the job picked its own name (yt-dlp),
+     * so the row can show and open what was actually written. `error` is yt-dlp's
+     * stderr text, kept on the record for the row's "View error". */
+    private void updateCustomRecord(long id, String status, long bytes, long total, File file, String error) {
         synchronized (downloadRecordLock) {
             JSONArray records = readDownloadRecords();
             for (int i = 0; i < records.length(); i++) {
@@ -2793,6 +2825,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                         record.put("filename", file.getName());
                         record.put("uri", Uri.fromFile(file).toString());
                     }
+                    if (error != null) record.put("error", error);
                 } catch (Exception ignored) {
                 }
             }
@@ -3208,6 +3241,15 @@ public class EmbeddedWebViewPlugin extends Plugin {
         YoutubeDL.getInstance().init(getContext());
         FFmpeg.getInstance().init(getContext());
         ytdlpReady = true;
+        /* The bundled binary is months old and YouTube changes its player every
+         * few weeks, so pull the latest yt-dlp: a stale extractor is what turns
+         * into "Sign in to confirm you're not a bot". updateYoutubeDL() writes to
+         * the same files-dir path the next execute() uses, so it applies at once. */
+        try {
+            YoutubeDL.getInstance().updateYoutubeDL(getContext(), YoutubeDL.UpdateChannel._STABLE);
+        } catch (Exception ignored) {
+            /* Offline or rate-limited: the bundled binary still works. */
+        }
     }
 
     /**
@@ -3283,9 +3325,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
              * left behind. */
             File job = new File(folder, ".ytdlp-" + id);
             if (!job.isDirectory() && !job.mkdirs()) {
-                updateCustomRecord(id, "failed", 0, 0, null);
-                notifyDownloadProgress(id, 0, 0, "failed");
-                toast("Could not create the download folder.");
+                ytdlpFailed(id, "Could not create the download folder.");
                 return;
             }
             try {
@@ -3324,9 +3364,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                  * video, so it is deleted instead of being listed as a download. */
                 if (response.getExitCode() != 0) {
                     deleteTree(job);
-                    updateCustomRecord(id, "failed", 0, 0, null);
-                    notifyDownloadProgress(id, 0, 0, "failed");
-                    toast("yt-dlp failed: " + firstLine(response.getErr()));
+                    ytdlpFailed(id, response.getErr());
                     return;
                 }
                 output = printedDownloadFile(response.getOut());
@@ -3336,27 +3374,17 @@ public class EmbeddedWebViewPlugin extends Plugin {
                  * so this is the text that says why the site refused. */
                 Log.e(TAG, "yt-dlp failed: " + url, error);
                 deleteTree(job);
-                String detail = firstLine(error.getMessage());
-                updateCustomRecord(id, "failed", 0, 0, null);
-                notifyDownloadProgress(id, 0, 0, "failed");
-                notifyYtdlpError(detail);
-                toast("yt-dlp failed: " + detail);
+                ytdlpFailed(id, error.getMessage());
                 return;
             } catch (Exception error) {
                 Log.e(TAG, "yt-dlp failed: " + url, error);
                 deleteTree(job);
-                String detail = error.getMessage() == null ? "unknown error" : error.getMessage();
-                updateCustomRecord(id, "failed", 0, 0, null);
-                notifyDownloadProgress(id, 0, 0, "failed");
-                notifyYtdlpError(detail);
-                toast("yt-dlp failed: " + detail);
+                ytdlpFailed(id, error.getMessage());
                 return;
             }
             if (output == null) {
                 deleteTree(job);
-                updateCustomRecord(id, "failed", 0, 0, null);
-                notifyDownloadProgress(id, 0, 0, "failed");
-                toast("yt-dlp finished but wrote no file.");
+                ytdlpFailed(id, "yt-dlp finished but wrote no file.");
                 return;
             }
             /* The finished file belongs in the download folder, not in the
@@ -3395,12 +3423,23 @@ public class EmbeddedWebViewPlugin extends Plugin {
         return formatId + "+bestaudio/" + formatId;
     }
 
-    /* The failure the user has to see: yt-dlp's own stderr line, not a silent
-     * row that turns red. */
-    private void notifyYtdlpError(String message) {
+    /* The failure the user has to see: yt-dlp's own stderr text, untruncated, so
+     * the failed row can show all of it and the toast only its first line. */
+    private void notifyYtdlpError(long id, String message) {
         JSObject data = new JSObject();
+        data.put("id", id);
         data.put("message", message == null || message.isEmpty() ? "unknown error" : message);
         notifyListeners("ytdlpError", data);
+    }
+
+    /* One failure path: the record keeps the whole stderr text, so "View error"
+     * on the row still has it after a restart. */
+    private void ytdlpFailed(long id, String detail) {
+        String text = detail == null || detail.trim().isEmpty() ? "yt-dlp failed" : detail.trim();
+        updateCustomRecord(id, "failed", 0, 0, null, text);
+        notifyDownloadProgress(id, 0, 0, "failed");
+        notifyYtdlpError(id, text);
+        toast("yt-dlp failed: " + firstLine(text));
     }
 
     /* yt-dlp needs the browser cookies for age gates, region locks and
@@ -3528,7 +3567,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
          * picker the call came from, forever. */
         if (formatId == null || formatId.isEmpty()) {
             toast("Choose a quality first.");
-            notifyYtdlpError("No format selected");
+            notifyYtdlpError(-1, "No format selected");
             call.resolve();
             return;
         }
@@ -3978,6 +4017,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 JSObject item = new JSObject();
                 item.put("id", id);
                 item.put("filename", record.optString("filename", "Download"));
+                item.put("error", record.optString("error", ""));
                 item.put("url", record.optString("url", ""));
                 item.put("mime", record.optString("mime", ""));
                 item.put("timestamp", record.optLong("timestamp", 0));

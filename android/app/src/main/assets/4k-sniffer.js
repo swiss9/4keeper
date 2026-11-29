@@ -132,10 +132,34 @@
       }
       return '';
     }
+    /* yt-dlp is only offered for a real video page. A YouTube search, channel
+     * or feed page hosts preview players, so its <video> elements are not the
+     * video the user opened the page for. */
     function isYtdlp(url) {
       try {
-        var h = new URL(url).hostname.toLowerCase();
-        return /(^|\.)(youtube\.com|youtu\.be|twitter\.com|x\.com|instagram\.com|tiktok\.com)$/.test(h);
+        var u = new URL(url);
+        var h = u.hostname.toLowerCase();
+        if (/(^|\.)youtube\.com$/.test(h)) {
+          return u.pathname === '/watch'
+            ? !!u.searchParams.get('v')
+            : /^\/(shorts|live|embed)\/[\w-]{6,}/.test(u.pathname);
+        }
+        if (/(^|\.)youtu\.be$/.test(h)) return /^\/[\w-]{6,}/.test(u.pathname);
+        return /(^|\.)(twitter\.com|x\.com|instagram\.com|tiktok\.com)$/.test(h);
+      } catch (e) {
+        return false;
+      }
+    }
+
+    /* Browse pages (home, search, feed, channel) are never one video: no page
+     * row and no floating button, whatever player they render. */
+    function isYtBrowsePage() {
+      try {
+        var u = new URL(location.href);
+        if (!/(^|\.)youtube\.com$/.test(u.hostname.toLowerCase())) return false;
+        if (u.pathname === '/' || u.pathname === '/results') return true;
+        if (/^\/(feed|@|channel|c|user|playlist)\//.test(u.pathname)) return true;
+        return /^#\/?(search|results)/.test(u.hash);
       } catch (e) {
         return false;
       }
@@ -191,9 +215,12 @@
       name.style.cssText = 'font-size:15px;font-weight:600;line-height:1.25;'
         + 'display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden';
       var sub = d.createElement('div');
-      var quality = resOf(isPage ? '' : item.url) || (isPage ? 'Full page' : qualityOf(item.url, item.kind));
+      /* A page row claims no resolution: the DOM <video> only reports what it
+       * is decoding right now (often 640x360), while yt-dlp lists the real
+       * qualities in the picker once Download is tapped. */
+      var quality = isPage ? '' : (resOf(item.url) || qualityOf(item.url, item.kind));
       sub.textContent = isPage
-        ? (quality === 'Full page' ? 'Page video \u00b7 yt-dlp' : quality + ' \u00b7 yt-dlp')
+        ? 'Page video \u00b7 yt-dlp'
         : quality + ' \u00b7 ' + (item.kind === 'audio' ? 'Audio' : 'Video');
       sub.style.cssText = 'font-size:12px;color:rgba(255,255,255,.6);margin-top:3px';
       meta.appendChild(name);
@@ -232,7 +259,7 @@
       clear(list);
       /* A page with a <video> in it is worth offering even when nothing was
        * sniffed: yt-dlp can still take the page. */
-      var page = isYtdlp(location.href) || !!d.querySelector('video');
+      var page = !isYtBrowsePage() && (isYtdlp(location.href) || !!d.querySelector('video'));
       if (page) list.appendChild(row({ url: location.href, kind: 'page' }));
       if (!items.length) {
         if (!page) {
@@ -302,7 +329,7 @@
           lastHref = location.href;
           render();
           setTimeout(render, 2000);
-        } else if (fab.style.display === 'none' && d.querySelector('video')) {
+        } else if (fab.style.display === 'none' && !isYtBrowsePage() && d.querySelector('video')) {
           /* A player that appears after the first render (SPA, lazy iframe)
            * still gets the button. */
           render();

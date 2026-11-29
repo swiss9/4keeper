@@ -59,8 +59,10 @@ public class MediaPlaybackService extends Service {
             player.setAudioAttributes(
                 new AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)
-                    .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                    .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                     .build(),
+                /* true: the player takes audio focus itself, so a call or another
+                 * player pauses it instead of the two mixing. */
                 true
             );
             player.addListener(new Player.Listener() {
@@ -96,9 +98,10 @@ public class MediaPlaybackService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         /* Android kills a foreground service that has not called startForeground()
-         * within ~5s of startForegroundService(), and creating the player plus
-         * the media session can be slow on a cold start, so the notification goes
-         * up on the first line, before any of that work can throw. */
+         * within ~5s of startForegroundService(). The MediaSession cannot be built
+         * before that: it needs the player as its argument. So the notification
+         * goes up first, then the session, then the notification is refreshed with
+         * the session token that gives it lock-screen controls. */
         goForeground();
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
             if (player != null) player.pause();

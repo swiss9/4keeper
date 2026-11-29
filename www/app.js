@@ -2380,6 +2380,13 @@ function dashboardRowMarkup(item) {
             : `<button class="dl-row-btn" type="button" data-dashboard-open="${id}" aria-label="Open download"${canOpen ? '' : ' disabled'}>${svgIcon('external', 'icon icon-xs')}</button>`
         }
         <button class="dl-row-btn" type="button" data-dashboard-menu="${id}" aria-label="More actions" aria-haspopup="dialog">${svgIcon('more', 'icon icon-xs')}</button>
+        ${
+          /* yt-dlp explains itself on stderr and a toast only fits one line, so
+           * a failed row carries the whole message behind this button. */
+          group === 'error'
+            ? `<button class="dl-row-btn" type="button" data-dashboard-error="${id}" aria-label="View error" aria-haspopup="dialog">${svgIcon('warning', 'icon icon-xs')}</button>`
+            : ''
+        }
       </div>
     </div>`;
 }
@@ -4565,6 +4572,21 @@ function openDownloadMenu(id) {
   syncNativeVisibility();
 }
 
+/* The whole yt-dlp stderr text, not the toast's 160-character cut: the record
+ * keeps it, so this still works after the row was reloaded from disk. */
+function showDownloadError(id) {
+  const item = downloadsCache.find((entry) => Number(entry.id) === Number(id));
+  if (!item) return;
+  const message = String(item.error || '').trim();
+  openDialog({
+    title: 'Download failed',
+    message: item.filename || 'Download',
+    singleAction: true,
+    confirmLabel: 'Close',
+    body: `<pre class="dl-error-text">${escapeHtml(message || 'No details were reported.')}</pre>`
+  });
+}
+
 function closeDownloadMenu() {
   const wasOpen = overlays.has('downloadMenu');
   overlays.delete('downloadMenu');
@@ -5531,6 +5553,11 @@ function attachUiListeners() {
         openDownloadMenu(Number(menuButton.getAttribute('data-dashboard-menu')));
         return;
       }
+      const errorButton = event.target.closest('[data-dashboard-error]');
+      if (errorButton) {
+        showDownloadError(Number(errorButton.getAttribute('data-dashboard-error')));
+        return;
+      }
       const resetButton = event.target.closest('[data-dashboard-reset]');
       if (resetButton) {
         dashboardStatusFilter = 'all';
@@ -6299,10 +6326,16 @@ function attachNativeListeners() {
     openYtdlpFormats(data);
   });
 
-  /* yt-dlp explains itself on stderr; that line is the only thing that says
-   * why YouTube refused, so it goes to the toast instead of the log. */
+  /* yt-dlp explains itself on stderr; the toast is only good for one line, so
+   * the full text goes to the row and to the "View error" modal. */
   listen('ytdlpError', (data) => {
     const message = String((data && data.message) || '').trim();
+    const id = Number(data && data.id);
+    const item = downloadsCache.find((entry) => Number(entry.id) === id);
+    if (item) {
+      item.error = message;
+      if (dashboardActive) renderDashboardQueue();
+    }
     toast(message ? message.slice(0, 160) : 'yt-dlp failed');
   });
 

@@ -552,6 +552,9 @@ public class EmbeddedWebViewPlugin extends Plugin {
      * timestamp in the shared download folder. */
     private ExecutorService ytdlpExecutor;
     private boolean ytdlpReady;
+    /* A stale extractor is what turns YouTube into "Sign in to confirm you're not
+     * a bot", so launch refreshes yt-dlp unless Downloader settings opt out. */
+    private boolean autoUpdateYtdlp = true;
     /* Size probes for the download prompt: a slow server must never delay a
      * page or hold one of the download workers, so they get their own thread. */
     private ExecutorService probeExecutor;
@@ -617,6 +620,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         connectionsPerFile = MultiThreadDownloader.normalizeConnections(prefs.getInt("connectionsPerFile", 4));
         askDownloadLocation = prefs.getBoolean("askDownloadLocation", false);
         downloadLocation = prefs.getString("downloadLocation", "");
+        autoUpdateYtdlp = prefs.getBoolean("autoUpdateYtdlp", true);
         textZoom = prefs.getInt("textZoom", 100);
         cookiesMode = prefs.getString("cookiesMode", "all");
 
@@ -634,6 +638,8 @@ public class EmbeddedWebViewPlugin extends Plugin {
         ytdlpExecutor.execute(() -> {
             try {
                 ensureYtdlp();
+                /* Silent: no toast, no PluginCall, nothing on the UI thread. */
+                if (autoUpdateYtdlp) updateYtdlpCore();
             } catch (Exception ignored) {
             }
         });
@@ -730,6 +736,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             .putInt("connectionsPerFile", connectionsPerFile)
             .putBoolean("askDownloadLocation", askDownloadLocation)
             .putString("downloadLocation", downloadLocation)
+            .putBoolean("autoUpdateYtdlp", autoUpdateYtdlp)
             .putInt("textZoom", textZoom)
             .putString("cookiesMode", cookiesMode)
             .apply();
@@ -2387,6 +2394,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         if (data.has("connectionsPerFile")) connectionsPerFile = MultiThreadDownloader.normalizeConnections(data.optInt("connectionsPerFile", 4));
         if (data.has("askDownloadLocation")) askDownloadLocation = data.optBoolean("askDownloadLocation", false);
         if (data.has("downloadLocation")) downloadLocation = data.optString("downloadLocation", "");
+        if (data.has("autoUpdateYtdlp")) autoUpdateYtdlp = data.optBoolean("autoUpdateYtdlp", true);
 
         persistSettings();
         getActivity().runOnUiThread(() -> {
@@ -3241,15 +3249,30 @@ public class EmbeddedWebViewPlugin extends Plugin {
         YoutubeDL.getInstance().init(getContext());
         FFmpeg.getInstance().init(getContext());
         ytdlpReady = true;
-        /* The bundled binary is months old and YouTube changes its player every
-         * few weeks, so pull the latest yt-dlp: a stale extractor is what turns
-         * into "Sign in to confirm you're not a bot". updateYoutubeDL() writes to
-         * the same files-dir path the next execute() uses, so it applies at once. */
-        try {
-            YoutubeDL.getInstance().updateYoutubeDL(getContext(), YoutubeDL.UpdateChannel._STABLE);
-        } catch (Exception ignored) {
-            /* Offline or rate-limited: the bundled binary still works. */
-        }
+    }
+
+    /**
+     * Downloads the latest stable yt-dlp. updateYoutubeDL() writes to the same
+     * files-dir path the next execute() uses, so it applies at once. Blocking,
+     * so only the yt-dlp thread calls it.
+     */
+    private void updateYtdlpCore() throws Exception {
+        ensureYtdlp();
+        YoutubeDL.getInstance().updateYoutubeDL(getContext(), YoutubeDL.UpdateChannel._STABLE);
+    }
+
+    @PluginMethod
+    public void updateYtdlp(PluginCall call) {
+        ytdlpExecutor.execute(() -> {
+            try {
+                updateYtdlpCore();
+                call.resolve();
+            } catch (Exception error) {
+                /* Offline or rate-limited: the installed binary still works. */
+                String message = error.getMessage();
+                call.reject("Could not update yt-dlp" + (message == null ? "" : ": " + message));
+            }
+        });
     }
 
     /**

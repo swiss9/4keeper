@@ -113,6 +113,8 @@ const DEFAULT_SETTINGS = {
   connectionsPerFile: 4,
   wifiOnly: false,
   autoRetry: true,
+  /* Refreshes yt-dlp on launch so YouTube's player changes keep working. */
+  autoUpdateYtdlp: true,
   clipboardMonitoring: true
 };
 
@@ -1601,7 +1603,8 @@ function pushNativeSettings(reload) {
     askDownloadLocation: !!settings.askDownloadLocation,
     autoOpenPdf: !!settings.autoOpenPdf,
     autoOpenDownload: !!settings.autoOpenDownload,
-    parallelDownloads: !!settings.parallelDownloads
+    parallelDownloads: !!settings.parallelDownloads,
+    autoUpdateYtdlp: !!settings.autoUpdateYtdlp
   };
   return Promise.resolve(plugin.applySettings(payload))
     .then(() => {
@@ -1635,7 +1638,8 @@ const NATIVE_SETTING_KEYS = [
   'askDownloadLocation',
   'autoOpenPdf',
   'autoOpenDownload',
-  'parallelDownloads'
+  'parallelDownloads',
+  'autoUpdateYtdlp'
 ];
 
 function updateSetting(patch, options) {
@@ -4905,6 +4909,10 @@ function renderSettingsRoot() {
         ${settingRowToggle('downloadNotifications', 'Show download notifications', 'Progress and finished alerts')}
         ${settingRowToggle('clipboardMonitoring', 'Clipboard monitoring', 'Offer copied links when you return to the app')}
       `) +
+      settingSection('yt-dlp Core', `
+        ${settingRowToggle('autoUpdateYtdlp', 'Auto-update extractors', 'Fetch the latest yt-dlp when the app starts')}
+        ${settingRowAction('download', 'Check for Updates Now', 'Download the latest yt-dlp extractors', 'ytdlpUpdate')}
+      `) +
       settingSection('Appearance', `
         ${settingRowButton('palette', 'App theme', 'System, light, dark or AMOLED', themeLabel(), 'theme')}
       `) +
@@ -4994,6 +5002,27 @@ async function updateAdBlockFilters(button) {
       button.removeAttribute('aria-busy');
     }
     if (label) label.textContent = 'Update Filters';
+  }
+}
+
+async function updateYtdlpCore(button) {
+  const label = button ? button.querySelector('.setting-label') : null;
+  if (button) {
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+  }
+  if (label) label.textContent = 'Checking for updates…';
+  try {
+    await callPlugin('updateYtdlp');
+    toast('yt-dlp updated successfully');
+  } catch (error) {
+    toast('Could not update yt-dlp');
+  } finally {
+    if (button && button.isConnected) {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+    }
+    if (label) label.textContent = 'Check for Updates Now';
   }
 }
 
@@ -5161,6 +5190,9 @@ function handleSettingsAction(action) {
   switch (action) {
     case 'adblockUpdate':
       updateAdBlockFilters(dom.settingsPage.querySelector('[data-action="adblockUpdate"]'));
+      break;
+    case 'ytdlpUpdate':
+      updateYtdlpCore(dom.settingsPage.querySelector('[data-action="ytdlpUpdate"]'));
       break;
     case 'adblockAdd': {
       const input = document.getElementById('adblockCustomUrl');

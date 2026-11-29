@@ -4156,6 +4156,22 @@ html.page-behind .browser {
   word-break: break-word;
 }
 
+/* The name is the download's filename, so it is an editable field rather than
+ * a label: the native guess is rarely the name people want. */
+.prompt-name-input {
+  width: 100%;
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  outline: none;
+}
+
+.prompt-name-input:focus {
+  color: var(--accent);
+}
+
 .prompt-details {
   display: flex;
   align-items: center;

@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo;
 import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
+import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
 import androidx.media.app.NotificationCompat.MediaStyle;
@@ -36,6 +37,7 @@ public class MediaPlaybackService extends Service {
 
     private static final String CHANNEL_ID = "media_playback";
     private static final int NOTIFICATION_ID = 4104;
+    private static final String TAG = "MediaService";
 
     private final LocalBinder binder = new LocalBinder();
     private ExoPlayer player;
@@ -86,32 +88,34 @@ public class MediaPlaybackService extends Service {
             } else {
                 context.startService(intent);
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Log.e(TAG, "Could not start the playback service", e);
         }
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        /* Android kills a foreground service that has not called startForeground()
+         * within ~5s of startForegroundService(), and creating the player plus
+         * the media session can be slow on a cold start, so the notification goes
+         * up on the first line, before any of that work can throw. */
+        goForeground();
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
             if (player != null) player.pause();
             stopForegroundNow();
             stopSelf();
             return START_NOT_STICKY;
         }
-        /* Android kills a foreground service that has not called startForeground()
-         * within ~5s of startForegroundService(), and creating the player plus
-         * the media session can be slow on a cold start. The bare notification
-         * goes up first so the service is legal whatever happens next. */
-        goForeground();
         ExoPlayer active = getPlayer();
         if (session == null) {
             try {
                 session = new MediaSession.Builder(this, active)
                     .setSessionActivity(openApp())
                     .build();
-            } catch (Exception ignored) {
+            } catch (Exception e) {
                 /* No session is still better than no service: the audio keeps
                  * playing, only the lock-screen controls are missing. */
+                Log.e(TAG, "Could not build the media session", e);
             }
         }
         /* Second pass: the notification now carries the media session token,
@@ -130,14 +134,16 @@ public class MediaPlaybackService extends Service {
         if (session != null) {
             try {
                 session.release();
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                Log.e(TAG, "Could not release the media session", e);
             }
             session = null;
         }
         if (player != null) {
             try {
                 player.release();
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                Log.e(TAG, "Could not release the player", e);
             }
             player = null;
         }
@@ -147,7 +153,8 @@ public class MediaPlaybackService extends Service {
     private void stopForegroundNow() {
         try {
             stopForeground(STOP_FOREGROUND_REMOVE);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Log.e(TAG, "Could not drop the foreground notification", e);
         }
     }
 
@@ -160,7 +167,8 @@ public class MediaPlaybackService extends Service {
             } else {
                 startForeground(NOTIFICATION_ID, notification);
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Log.e(TAG, "Could not enter the foreground", e);
         }
     }
 
@@ -194,8 +202,9 @@ public class MediaPlaybackService extends Service {
         MediaStyle style = new MediaStyle().setShowActionsInCompactView(0);
         try {
             if (session != null) style.setMediaSession(session.getSessionCompatToken());
-        } catch (Exception ignored) {
+        } catch (Exception e) {
             /* No token only costs the lock-screen controls. */
+            Log.e(TAG, "Could not attach the media session to the notification", e);
         }
         return style;
     }

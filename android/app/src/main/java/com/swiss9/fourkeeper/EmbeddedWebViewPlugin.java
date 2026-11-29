@@ -73,6 +73,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 import com.yausername.ffmpeg.FFmpeg;
 import com.yausername.youtubedl_android.YoutubeDL;
+import com.yausername.youtubedl_android.YoutubeDLException;
 import com.yausername.youtubedl_android.YoutubeDLRequest;
 import com.yausername.youtubedl_android.YoutubeDLResponse;
 
@@ -1023,6 +1024,43 @@ public class EmbeddedWebViewPlugin extends Plugin {
                     activity.startActivity(intent);
                 } catch (Exception ignored) {
                 }
+            });
+        }
+
+        /* A watch page has no stream of its own, so Play resolves the progressive
+         * URL with yt-dlp first and hands it to the same player. */
+        @JavascriptInterface
+        public void playYtdlp(String url, String token) {
+            if (!secretToken.equals(token)) return;
+            if (url == null || url.isEmpty()) return;
+            ExecutorService executor = ytdlpExecutor;
+            if (executor == null) {
+                toast("The player is not ready yet.");
+                return;
+            }
+            final String page = url;
+            executor.execute(() -> {
+                String stream = null;
+                try {
+                    ensureYtdlp();
+                    YoutubeDLRequest request = new YoutubeDLRequest(page);
+                    request.addOption("--no-playlist");
+                    /* One progressive format carries audio and video; ExoPlayer
+                     * cannot play a DASH video+audio pair without a merge. */
+                    request.addOption("-f", "best[acodec!=none][vcodec!=none]/best");
+                    File cookies = ytdlpCookies(page);
+                    if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
+                    request.addOption("-g");
+                    YoutubeDLResponse response = YoutubeDL.getInstance().execute(request, null, null);
+                    if (response.getExitCode() == 0) stream = firstHttpLine(response.getOut());
+                } catch (Exception error) {
+                    Log.e(TAG, "yt-dlp play failed: " + page, error);
+                }
+                if (stream == null) {
+                    toast("No playable stream on this page.");
+                    return;
+                }
+                playMedia(stream, "video", token);
             });
         }
     }
@@ -3253,11 +3291,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             try {
                 ensureYtdlp();
                 YoutubeDLRequest request = new YoutubeDLRequest(url);
-                /* A picked video-only format needs the audio track merged in;
-                 * "/<id>" keeps a plain format working when it has one. */
-                request.addOption("-f", formatId.indexOf('+') >= 0 || formatId.indexOf('/') >= 0
-                    ? formatId
-                    : formatId + "+bestaudio/" + formatId);
+                request.addOption("-f", ytdlpFormatSelector(formatId));
                 File cookies = ytdlpCookies(url);
                 if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
                 request.addOption("-o", new File(job, "%(title)s.%(ext)s").getAbsolutePath());
@@ -3297,12 +3331,24 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 }
                 output = printedDownloadFile(response.getOut());
                 if (output == null) output = newestDownloadFile(job, startedAt);
+            } catch (YoutubeDLException error) {
+                /* The library puts yt-dlp's stderr into the exception message,
+                 * so this is the text that says why the site refused. */
+                Log.e(TAG, "yt-dlp failed: " + url, error);
+                deleteTree(job);
+                String detail = firstLine(error.getMessage());
+                updateCustomRecord(id, "failed", 0, 0, null);
+                notifyDownloadProgress(id, 0, 0, "failed");
+                notifyYtdlpError(detail);
+                toast("yt-dlp failed: " + detail);
+                return;
             } catch (Exception error) {
                 Log.e(TAG, "yt-dlp failed: " + url, error);
                 deleteTree(job);
                 String detail = error.getMessage() == null ? "unknown error" : error.getMessage();
                 updateCustomRecord(id, "failed", 0, 0, null);
                 notifyDownloadProgress(id, 0, 0, "failed");
+                notifyYtdlpError(detail);
                 toast("yt-dlp failed: " + detail);
                 return;
             }
@@ -3335,14 +3381,42 @@ public class EmbeddedWebViewPlugin extends Plugin {
     private static final String YTDLP_FORMAT_TEMPLATE =
         "%(format_id)s\t%(ext)s\t%(resolution)s\t%(filesize,filesize_approx)s\t%(vcodec)s\t%(acodec)s";
 
+    /* Format ids the last probe reported as audio-only (140, 251, ...). Merging
+     * one with +bestaudio asks yt-dlp for two audio tracks. */
+    private static final Set<String> YTDLP_AUDIO_ONLY =
+        Collections.synchronizedSet(new LinkedHashSet<String>());
+
+    /* An audio-only pick is already a complete file; a video-only one needs the
+     * best audio merged in, and "/<id>" keeps a plain format working when it has
+     * a soundtrack of its own. */
+    private static String ytdlpFormatSelector(String formatId) {
+        if (formatId.indexOf('+') >= 0 || formatId.indexOf('/') >= 0) return formatId;
+        if (YTDLP_AUDIO_ONLY.contains(formatId)) return formatId;
+        return formatId + "+bestaudio/" + formatId;
+    }
+
+    /* The failure the user has to see: yt-dlp's own stderr line, not a silent
+     * row that turns red. */
+    private void notifyYtdlpError(String message) {
+        JSObject data = new JSObject();
+        data.put("message", message == null || message.isEmpty() ? "unknown error" : message);
+        notifyListeners("ytdlpError", data);
+    }
+
     /* yt-dlp needs the browser cookies for age gates, region locks and
      * member-only formats, and the WebView already holds them for this site.
-     * Netscape format: domain, subdomains, path, secure, expiry, name, value. */
+     * Netscape format: domain, include-subdomains, path, secure, expiry, name,
+     * value. The domain has to be the site itself (.youtube.com), never a
+     * subdomain, or yt-dlp only matches the exact host it was given. */
     private File ytdlpCookies(String url) {
         try {
-            String host = Uri.parse(url).getHost();
+            Uri parsed = Uri.parse(url);
+            String host = parsed.getHost();
             String header = CookieManager.getInstance().getCookie(url);
             if (host == null || header == null || header.isEmpty()) return null;
+            host = host.toLowerCase(Locale.US).replaceFirst("^(www|m|music)\\.", "");
+            String domain = "." + host;
+            String secure = "https".equalsIgnoreCase(parsed.getScheme()) ? "TRUE" : "FALSE";
             long expires = System.currentTimeMillis() / 1000L + 86400L * 30L;
             StringBuilder text = new StringBuilder("# Netscape HTTP Cookie File\n");
             for (String pair : header.split(";")) {
@@ -3350,8 +3424,8 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 if (equals <= 0) continue;
                 String name = pair.substring(0, equals).trim();
                 if (name.isEmpty()) continue;
-                text.append(host.startsWith(".") ? host : "." + host).append('\t')
-                    .append("TRUE\t/\tFALSE\t").append(expires).append('\t')
+                text.append(domain).append('\t').append("TRUE\t/\t").append(secure).append('\t')
+                    .append(expires).append('\t')
                     .append(name).append('\t').append(pair.substring(equals + 1).trim()).append('\n');
             }
             File file = new File(getContext().getCacheDir(), "ytdlp_cookies.txt");
@@ -3416,18 +3490,26 @@ public class EmbeddedWebViewPlugin extends Plugin {
             if (parts.length < 6) continue;
             String id = parts[0].trim();
             if (id.isEmpty() || "NA".equals(id) || id.startsWith("[")) continue;
+            String ext = parts[1].trim();
+            /* Storyboards (sb0, sb1, ...) are mhtml sprite sheets for the scrub
+             * preview: picking one downloads an image, never a video. */
+            if ("mhtml".equalsIgnoreCase(ext) || id.matches("sb\\d*")) continue;
             long size = 0L;
             try {
                 size = Long.parseLong(parts[3].trim());
             } catch (Exception ignored) {
             }
+            boolean video = !"none".equalsIgnoreCase(parts[4].trim());
+            boolean audio = !"none".equalsIgnoreCase(parts[5].trim());
+            if (audio && !video) YTDLP_AUDIO_ONLY.add(id);
+            else YTDLP_AUDIO_ONLY.remove(id);
             JSObject format = new JSObject();
             format.put("id", id);
-            format.put("ext", parts[1].trim());
+            format.put("ext", ext);
             format.put("resolution", parts[2].trim());
             format.put("size", size);
-            format.put("video", !"none".equalsIgnoreCase(parts[4].trim()));
-            format.put("audio", !"none".equalsIgnoreCase(parts[5].trim()));
+            format.put("video", video);
+            format.put("audio", audio);
             formats.put(format);
         }
         return formats;
@@ -3442,10 +3524,17 @@ public class EmbeddedWebViewPlugin extends Plugin {
             return;
         }
         String formatId = call.getString("formatId", "");
+        /* An empty pick must not fall back into the probe: that reopens the
+         * picker the call came from, forever. */
+        if (formatId == null || formatId.isEmpty()) {
+            toast("Choose a quality first.");
+            notifyYtdlpError("No format selected");
+            call.resolve();
+            return;
+        }
         String title = call.getString("title", "");
         Integer tab = call.getInt("tabId");
-        startYtdlpDownload(url, tab == null ? activeTabId : tab, title,
-            formatId == null || formatId.isEmpty() ? null : formatId);
+        startYtdlpDownload(url, tab == null ? activeTabId : tab, title, formatId);
         call.resolve();
     }
 
@@ -3483,6 +3572,18 @@ public class EmbeddedWebViewPlugin extends Plugin {
             }
         }
         return "unknown error";
+    }
+
+    /* -g prints one URL per selected format; the first http(s) line is the one
+     * ExoPlayer can open. */
+    private static String firstHttpLine(String out) {
+        if (out != null) {
+            for (String line : out.split("\n")) {
+                String trimmed = line.trim();
+                if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed;
+            }
+        }
+        return null;
     }
 
     /* Fallback when the printed path is missing: the newest file in the folder

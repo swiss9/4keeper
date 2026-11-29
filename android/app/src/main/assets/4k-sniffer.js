@@ -205,10 +205,12 @@
       actions.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px';
 
       if (isPage || isYtdlp(item.url)) {
-        /* A watch page has no stream of its own: yt-dlp lists the qualities
-         * first and the picker in the app starts the download. */
-        actions.style.gridTemplateColumns = '1fr';
-        actions.appendChild(bigButton('Download \u00b7 choose quality', true, function () {
+        /* A watch page has no stream of its own: yt-dlp resolves the stream for
+         * Play and lists the qualities for Download, so both stay one tap. */
+        actions.appendChild(bigButton('Play', false, function () {
+          window.FourKeeperHost.playYtdlp(item.url, tk);
+        }));
+        actions.appendChild(bigButton('Download', true, function () {
           window.FourKeeperHost.downloadYtdlp(item.url, tk, pageTitle());
         }));
       } else {

@@ -2668,7 +2668,7 @@ function showDownloadPrompt(data) {
     userAgent: String((data && data.userAgent) || ''),
     tabId: Number.isFinite(Number(data && data.tabId)) ? Number(data.tabId) : activeTabId
   };
-  if (dom.downloadPromptName) dom.downloadPromptName.textContent = filename;
+  if (dom.downloadPromptName) dom.downloadPromptName.value = filename;
   if (dom.downloadPromptSize) dom.downloadPromptSize.textContent = size > 0 ? formatBytes(size) : 'Size unknown';
   if (dom.downloadPromptDomain) dom.downloadPromptDomain.textContent = hostOf(url) || 'Direct link';
   closeContextMenu();
@@ -2697,12 +2697,19 @@ function closeDownloadPrompt() {
 async function confirmDownloadPrompt() {
   const pending = pendingDownloadPrompt;
   if (!pending) return;
+  /* Whatever the user typed wins over the native guess. */
+  const typed = dom.downloadPromptName ? dom.downloadPromptName.value.trim() : '';
+  if (!typed) {
+    toast('Name the file first');
+    if (dom.downloadPromptName) dom.downloadPromptName.focus();
+    return;
+  }
   if (dom.downloadPromptConfirm) dom.downloadPromptConfirm.disabled = true;
   closeDownloadPrompt();
   try {
     await callPlugin('startDownload', {
       url: pending.url,
-      filename: pending.filename,
+      filename: typed,
       mime: pending.mime,
       userAgent: pending.userAgent,
       tabId: pending.tabId
@@ -6290,6 +6297,13 @@ function attachNativeListeners() {
   listen('ytdlpFormatsFound', (data) => {
     if (!data || !data.url) return;
     openYtdlpFormats(data);
+  });
+
+  /* yt-dlp explains itself on stderr; that line is the only thing that says
+   * why YouTube refused, so it goes to the toast instead of the log. */
+  listen('ytdlpError', (data) => {
+    const message = String((data && data.message) || '').trim();
+    toast(message ? message.slice(0, 160) : 'yt-dlp failed');
   });
 
   listen('downloadFinished', (data) => {

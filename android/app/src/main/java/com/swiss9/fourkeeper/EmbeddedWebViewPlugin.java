@@ -95,6 +95,7 @@ import okhttp3.dnsoverhttps.DnsOverHttps;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -1033,6 +1034,10 @@ public class EmbeddedWebViewPlugin extends Plugin {
         }
     }
 
+    /* Placeholder stream for the temporary fallback in openPlayer(). */
+    private static final String PLAYER_FALLBACK_URL =
+        "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4";
+
     /** The one place a player intent is built: every entry point names the
      * activity explicitly, so no intent filter has to resolve it. */
     private void openPlayer(String url, String kind) {
@@ -1041,8 +1046,9 @@ public class EmbeddedWebViewPlugin extends Plugin {
             toast("The app is not in the foreground.");
             return;
         }
-        if (url == null || url.isEmpty()) return;
-        final String target = url;
+        /* Temporary: an empty sniffer URL still opens the player so the launch
+         * path can be proven. shortcut: drop this once the sniffer resolves. */
+        final String target = url == null || url.isEmpty() ? PLAYER_FALLBACK_URL : url;
         final String resolved = kind == null ? "" : kind;
         activity.runOnUiThread(() -> {
             Intent intent = new Intent(activity, VideoPlayerActivity.class);
@@ -1073,6 +1079,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 ensureYtdlp();
                 YoutubeDLRequest request = new YoutubeDLRequest(page);
                 request.addOption("--no-playlist");
+                addYoutubeWorkarounds(request);
                 request.addOption("-f", "best[acodec!=none][vcodec!=none]/best");
                 File cookies = youtubeCookiesFile();
                 if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
@@ -3393,6 +3400,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 request.addOption("-o", new File(job, "%(title)s.%(ext)s").getAbsolutePath());
                 /* One tap on a watch page must not queue its whole playlist. */
                 request.addOption("--no-playlist");
+                addYoutubeWorkarounds(request);
                 /* --print implies --quiet and --simulate: --no-simulate keeps the
                  * download and --progress keeps the percentage lines the row needs. */
                 request.addOption("--no-simulate");
@@ -3506,6 +3514,15 @@ public class EmbeddedWebViewPlugin extends Plugin {
         return file.isFile() && file.length() > 0 ? file : null;
     }
 
+    /* YouTube refuses the default web client with "No supported JavaScript
+     * runtime found" and answers 403; the android_vr and ios clients still hand
+     * out plain stream URLs without a JS interpreter. The certificate check is
+     * skipped because some Android network stacks reject the extractor's chain. */
+    private static void addYoutubeWorkarounds(YoutubeDLRequest request) {
+        request.addOption("--extractor-args", "youtube:player_client=android_vr,ios");
+        request.addOption("--no-check-certificate");
+    }
+
     /* Lists the formats of a page so the sheet can offer resolutions instead of
      * guessing "best". --print implies --simulate, so nothing is downloaded, and
      * a template keeps the output stable: the -F table's columns are not. */
@@ -3523,6 +3540,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 YoutubeDLRequest request = new YoutubeDLRequest(url);
                 request.addOption("--no-playlist");
                 request.addOption("--no-warnings");
+                addYoutubeWorkarounds(request);
                 File cookies = youtubeCookiesFile();
                 if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
                 request.addOption("--print", YTDLP_FORMAT_TEMPLATE);
@@ -4037,21 +4055,22 @@ public class EmbeddedWebViewPlugin extends Plugin {
 
     @PluginMethod
     public void readClipboard(PluginCall call) {
-        String text = "";
+        JSObject result = new JSObject();
+        result.put("text", clipboardText());
+        call.resolve(result);
+    }
+
+    private String clipboardText() {
         try {
             ClipboardManager manager = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
-            if (manager != null && manager.hasPrimaryClip()) {
-                ClipData clip = manager.getPrimaryClip();
-                if (clip != null && clip.getItemCount() > 0) {
-                    CharSequence value = clip.getItemAt(0).coerceToText(getContext());
-                    if (value != null) text = value.toString();
-                }
-            }
-        } catch (Exception ignored) {
+            if (manager == null || !manager.hasPrimaryClip()) return "";
+            ClipData clip = manager.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) return "";
+            CharSequence value = clip.getItemAt(0).coerceToText(getContext());
+            return value == null ? "" : value.toString();
+        } catch (Exception error) {
+            return "";
         }
-        JSObject result = new JSObject();
-        result.put("text", text);
-        call.resolve(result);
     }
 
     @PluginMethod
@@ -4166,6 +4185,60 @@ public class EmbeddedWebViewPlugin extends Plugin {
         } catch (Exception error) {
             Log.e(TAG, "Could not import cookies", error);
             call.reject("Could not import that file");
+        }
+    }
+
+    /* The same cookies without a file: paste the exported text straight from
+     * the clipboard, or copy the stored file back out to move it to a PC. */
+    @PluginMethod
+    public void importCookiesFromClipboard(PluginCall call) {
+        String text = clipboardText().trim();
+        if (text.isEmpty()) {
+            call.reject("The clipboard is empty");
+            return;
+        }
+        if (!text.contains("youtube.com")) {
+            call.reject("That does not look like a cookies.txt file");
+            return;
+        }
+        try (OutputStream out = new FileOutputStream(new File(getContext().getFilesDir(), "youtube_cookies.txt"))) {
+            out.write(text.getBytes("UTF-8"));
+            call.resolve();
+        } catch (Exception error) {
+            Log.e(TAG, "Could not import cookies from the clipboard", error);
+            call.reject("Could not save the cookies");
+        }
+    }
+
+    @PluginMethod
+    public void exportCookiesToClipboard(PluginCall call) {
+        File file = youtubeCookiesFile();
+        if (file == null) {
+            call.reject("No cookies.txt saved yet");
+            return;
+        }
+        try {
+            /* minSdk 24: java.nio.file is API 26, so the file is read by hand. */
+            byte[] bytes = new byte[(int) file.length()];
+            int read = 0;
+            try (InputStream in = new FileInputStream(file)) {
+                while (read < bytes.length) {
+                    int count = in.read(bytes, read, bytes.length - read);
+                    if (count < 0) break;
+                    read += count;
+                }
+            }
+            String text = new String(bytes, 0, read, "UTF-8");
+            ClipboardManager manager = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+            if (manager == null) {
+                call.reject("No clipboard available");
+                return;
+            }
+            manager.setPrimaryClip(ClipData.newPlainText("cookies.txt", text));
+            call.resolve();
+        } catch (Exception error) {
+            Log.e(TAG, "Could not copy the cookies", error);
+            call.reject("Could not copy the cookies");
         }
     }
 

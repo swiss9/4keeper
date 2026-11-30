@@ -152,7 +152,8 @@ const ICONS = {
   torrent: '<path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v4h-4"/><path d="M12 8v8m-3-3 3 3 3-3"/>',
   inbox: '<path d="M4 13h4l1.5 3h5L16 13h4"/><path d="M5 5h14l2 8v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4Z"/>',
   more: '<circle cx="12" cy="5" r="1.6" fill="currentColor"/><circle cx="12" cy="12" r="1.6" fill="currentColor"/><circle cx="12" cy="19" r="1.6" fill="currentColor"/>',
-  share: '<path d="M12 15V3"/><path d="m8 7 4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>'
+  share: '<path d="M12 15V3"/><path d="m8 7 4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2"/>'
 };
 
 const svgIcon = (name, cls = 'icon') => `<svg class="${cls}" viewBox="0 0 24 24">${ICONS[name] || ''}</svg>`;
@@ -4915,6 +4916,8 @@ function renderSettingsRoot() {
       `) +
       settingSection('YouTube Authentication', `
         ${settingRowAction('upload', 'Import cookies.txt', 'Sign yt-dlp in as your YouTube account', 'importCookies')}
+        ${settingRowAction('file', 'Paste from Clipboard', 'Import cookies copied as text', 'cookiesFromClipboard')}
+        ${settingRowAction('copy', 'Copy Cookies to Clipboard', 'Copy the saved cookies.txt back out', 'cookiesToClipboard')}
         <div class="setting-note">Export cookies from your PC using 'Get cookies.txt LOCALLY' extension and import here to bypass YouTube's sign-in.</div>
       `) +
       settingSection('Background Playback', `
@@ -5046,6 +5049,31 @@ async function importCookies(button) {
   } catch (error) {
     const message = error && error.message ? String(error.message) : '';
     if (message && !/No file selected/i.test(message)) toast(message.slice(0, 160));
+  } finally {
+    if (button && button.isConnected) button.removeAttribute('aria-busy');
+  }
+}
+
+/* The same cookies as text, so no file manager is needed either way. */
+async function importCookiesFromClipboard(button) {
+  if (button) button.setAttribute('aria-busy', 'true');
+  try {
+    await callPlugin('importCookiesFromClipboard');
+    toast('Cookies pasted');
+  } catch (error) {
+    toast((error && error.message ? String(error.message) : 'Could not paste the cookies').slice(0, 160));
+  } finally {
+    if (button && button.isConnected) button.removeAttribute('aria-busy');
+  }
+}
+
+async function exportCookiesToClipboard(button) {
+  if (button) button.setAttribute('aria-busy', 'true');
+  try {
+    await callPlugin('exportCookiesToClipboard');
+    toast('Cookies copied to clipboard');
+  } catch (error) {
+    toast((error && error.message ? String(error.message) : 'Could not copy the cookies').slice(0, 160));
   } finally {
     if (button && button.isConnected) button.removeAttribute('aria-busy');
   }
@@ -5229,6 +5257,12 @@ function handleSettingsAction(action) {
       break;
     case 'importCookies':
       importCookies(dom.settingsPage.querySelector('[data-action="importCookies"]'));
+      break;
+    case 'cookiesFromClipboard':
+      importCookiesFromClipboard(dom.settingsPage.querySelector('[data-action="cookiesFromClipboard"]'));
+      break;
+    case 'cookiesToClipboard':
+      exportCookiesToClipboard(dom.settingsPage.querySelector('[data-action="cookiesToClipboard"]'));
       break;
     case 'batteryOptimization':
       requestBatteryOptimizationExemption();

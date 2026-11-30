@@ -118,6 +118,15 @@ public class MediaPlaybackService extends Service {
             try {
                 session = new MediaSession.Builder(this, active)
                     .setSessionActivity(openApp())
+                    .setCallback(new MediaSession.Callback() {
+                        /* The default callback already accepts every controller
+                         * with the default commands; this logs the connection so
+                         * a missing lock-screen control is visible in logcat. */
+                        @Override
+                        public void onPostConnect(MediaSession mediaSession, MediaSession.ControllerInfo controller) {
+                            Log.d(TAG, "Media controller connected: " + controller.getPackageName());
+                        }
+                    })
                     .build();
             } catch (Exception e) {
                 /* No session is still better than no service: the audio keeps

@@ -1,6 +1,7 @@
 package com.swiss9.fourkeeper;
 
 import android.content.Context;
+import android.util.Log;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -85,20 +86,19 @@ public class AdBlockManager {
     public synchronized void loadListsFromDisk() {
         if (loaded) return;
         loaded = true;
-        if (!hostsFile.exists()) {
-            loadBundledList();
-            return;
-        }
-        try (BufferedReader reader = new BufferedReader(
-            new InputStreamReader(new FileInputStream(hostsFile), "UTF-8"))) {
-            String line;
-            while ((line = reader.readLine()) != null) {
-                String host = normalize(line);
-                if (host != null) blockedHosts.add(host);
+        if (hostsFile.exists()) {
+            try (BufferedReader reader = new BufferedReader(
+                new InputStreamReader(new FileInputStream(hostsFile), "UTF-8"))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    String host = normalize(line);
+                    if (host != null) blockedHosts.add(host);
+                }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
         }
         if (blockedHosts.isEmpty()) loadBundledList();
+        Log.d("AdBlock", "Loaded " + blockedHosts.size() + " hosts");
     }
 
     /* The cached hosts file only exists after the first successful update, so

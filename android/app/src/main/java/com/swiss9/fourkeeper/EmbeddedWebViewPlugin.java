@@ -2861,10 +2861,9 @@ public class EmbeddedWebViewPlugin extends Plugin {
     }
 
     private void registerCreateDocumentLauncher() {
-        Activity activity = getActivity();
-        if (activity == null) return;
+        if (getActivity() == null) return;
         try {
-            createDocumentLauncher = activity.registerForActivityResult(
+            createDocumentLauncher = getActivity().registerForActivityResult(
                 new ActivityResultContracts.CreateDocument("*/*"),
                 uri -> {
                     PendingDownload pending = pendingDownload;

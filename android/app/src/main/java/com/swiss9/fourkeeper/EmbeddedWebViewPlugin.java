@@ -1038,6 +1038,25 @@ public class EmbeddedWebViewPlugin extends Plugin {
     private static final String PLAYER_FALLBACK_URL =
         "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4";
 
+    /* The stream the sniffer recorded last for a tab, or null. */
+    private String[] lastTabMedia(int tabId) {
+        synchronized (tabMedia) {
+            LinkedHashMap<String, String> items = tabMedia.get(tabId);
+            if (items == null || items.isEmpty()) return null;
+            String last = null;
+            for (String key : items.keySet()) last = key;
+            return new String[] { last, items.get(last) };
+        }
+    }
+
+    /** Debug entry point from Downloader settings: proves the player activity
+     * itself still launches, with no sniffer or site involved. */
+    @PluginMethod
+    public void testNativePlayer(PluginCall call) {
+        openPlayer(PLAYER_FALLBACK_URL, "video");
+        call.resolve();
+    }
+
     /** The one place a player intent is built: every entry point names the
      * activity explicitly, so no intent filter has to resolve it. */
     private void openPlayer(String url, String kind) {
@@ -1694,19 +1713,28 @@ public class EmbeddedWebViewPlugin extends Plugin {
         }
 
         /**
-         * The page's own fullscreen button (YouTube's zoom) hands WebView a
-         * custom view. Mirroring it here only re-renders the page player, so on a
-         * yt-dlp page the tap opens the native player instead and the page is
-         * told its fullscreen request is over.
+         * The page's own fullscreen button hands WebView a custom view. Mirroring
+         * it here only re-renders the page player, so the tap opens the native
+         * player instead: yt-dlp resolves a watch page, and any other site hands
+         * over the stream the sniffer saw for this tab. With nothing to hand over
+         * the site keeps its own fullscreen.
          */
         @Override
         public void onShowCustomView(View view, CustomViewCallback callback) {
             Tab tab = tabs.get(tabId);
             String page = tab == null ? null : tab.url;
-            /* A plain <video> site would land on a player with no stream. */
-            if (!isYtdlpPage(page)) return;
-            callback.onCustomViewHidden();
-            playYtdlpPage(page);
+            if (isYtdlpPage(page)) {
+                callback.onCustomViewHidden();
+                playYtdlpPage(page);
+                return;
+            }
+            String[] media = lastTabMedia(tabId);
+            if (media != null) {
+                callback.onCustomViewHidden();
+                openPlayer(media[0], media[1]);
+                return;
+            }
+            super.onShowCustomView(view, callback);
         }
 
         @Override
@@ -3514,12 +3542,16 @@ public class EmbeddedWebViewPlugin extends Plugin {
         return file.isFile() && file.length() > 0 ? file : null;
     }
 
-    /* YouTube refuses the default web client with "No supported JavaScript
-     * runtime found" and answers 403; the android_vr and ios clients still hand
-     * out plain stream URLs without a JS interpreter. The certificate check is
-     * skipped because some Android network stacks reject the extractor's chain. */
-    private static void addYoutubeWorkarounds(YoutubeDLRequest request) {
-        request.addOption("--extractor-args", "youtube:player_client=android_vr,ios");
+    /* The web client is the only one that accepts an account's cookies, but it
+     * needs a JS runtime for the challenge. So: with cookies, stay on web; with
+     * no cookies, android_vr still hands out plain stream URLs (and answering
+     * with android_vr *while* sending cookies is what earned the 429s). The
+     * certificate check is skipped because some Android network stacks reject
+     * the extractor's chain. */
+    private void addYoutubeWorkarounds(YoutubeDLRequest request) {
+        if (youtubeCookiesFile() == null) {
+            request.addOption("--extractor-args", "youtube:player_client=android_vr");
+        }
         request.addOption("--no-check-certificate");
     }
 

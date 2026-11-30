@@ -203,6 +203,12 @@ public class MediaPlaybackService extends Service {
                 CHANNEL_ID, "Playback", NotificationManager.IMPORTANCE_LOW);
             channel.setShowBadge(false);
             manager.createNotificationChannel(channel);
+            /* A channel the user blocked stays blocked (createNotificationChannel
+             * cannot re-enable it), so say it in logcat instead of looking dead. */
+            NotificationChannel live = manager.getNotificationChannel(CHANNEL_ID);
+            if (live != null && live.getImportance() == NotificationManager.IMPORTANCE_NONE) {
+                Log.w(TAG, "Notification channel " + CHANNEL_ID + " is blocked in system settings");
+            }
         }
         return new NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)

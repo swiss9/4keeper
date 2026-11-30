@@ -4916,12 +4916,15 @@ function renderSettingsRoot() {
       `) +
       settingSection('YouTube Authentication', `
         ${settingRowAction('upload', 'Import cookies.txt', 'Sign yt-dlp in as your YouTube account', 'importCookies')}
-        ${settingRowAction('file', 'Paste from Clipboard', 'Import cookies copied as text', 'cookiesFromClipboard')}
-        ${settingRowAction('copy', 'Copy Cookies to Clipboard', 'Copy the saved cookies.txt back out', 'cookiesToClipboard')}
+        ${settingRowAction('file', 'Paste Cookies from Clipboard', 'Import cookies copied as raw text', 'cookiesFromClipboard')}
+        ${settingRowAction('copy', 'Copy Cookies to Clipboard', 'Copy the saved cookies.txt back out as text', 'cookiesToClipboard')}
         <div class="setting-note">Export cookies from your PC using 'Get cookies.txt LOCALLY' extension and import here to bypass YouTube's sign-in.</div>
       `) +
       settingSection('Background Playback', `
         ${settingRowAction('video', 'Disable Battery Optimization', 'Stop Doze from freezing audio when the screen is off', 'batteryOptimization')}
+      `) +
+      settingSection('Player', `
+        ${settingRowAction('video', 'Test Native Player', 'Open the native player with a sample video', 'testNativePlayer')}
       `) +
       settingSection('Appearance', `
         ${settingRowButton('palette', 'App theme', 'System, light, dark or AMOLED', themeLabel(), 'theme')}
@@ -5266,6 +5269,9 @@ function handleSettingsAction(action) {
       break;
     case 'batteryOptimization':
       requestBatteryOptimizationExemption();
+      break;
+    case 'testNativePlayer':
+      callPlugin('testNativePlayer').catch(() => toast('Could not launch the player'));
       break;
     case 'adblockAdd': {
       const input = document.getElementById('adblockCustomUrl');

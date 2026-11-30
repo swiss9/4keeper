@@ -28,6 +28,7 @@
             android:configChanges="keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|uiMode"
             android:exported="false"
             android:launchMode="singleTask"
+            android:screenOrientation="fullSensor"
             android:supportsPictureInPicture="true"
             android:theme="@style/AppTheme.NoActionBar" />
 

@@ -220,7 +220,7 @@
        * qualities in the picker once Download is tapped. */
       var quality = isPage ? '' : (resOf(item.url) || qualityOf(item.url, item.kind));
       sub.textContent = isPage
-        ? 'Page video \u00b7 yt-dlp'
+        ? 'This page URL \u00b7 yt-dlp'
         : quality + ' \u00b7 ' + (item.kind === 'audio' ? 'Audio' : 'Video');
       sub.style.cssText = 'font-size:12px;color:rgba(255,255,255,.6);margin-top:3px';
       meta.appendChild(name);
@@ -255,25 +255,42 @@
       return card;
     }
 
+    function sectionTitle(text) {
+      var h = d.createElement('div');
+      h.textContent = text;
+      h.style.cssText = 'padding:14px 2px 4px;font:700 11px/1.2 system-ui,sans-serif;'
+        + 'letter-spacing:.06em;text-transform:uppercase;color:rgba(255,255,255,.55)';
+      return h;
+    }
+
     function render() {
       clear(list);
-      /* A page with a <video> in it is worth offering even when nothing was
-       * sniffed: yt-dlp can still take the page. */
-      var page = !isYtBrowsePage() && (isYtdlp(location.href) || !!d.querySelector('video'));
-      if (page) list.appendChild(row({ url: location.href, kind: 'page' }));
-      if (!items.length) {
-        if (!page) {
-          fab.style.display = 'none';
-          closeSheet();
-          return;
-        }
-        badge.textContent = '1';
-        fab.style.display = 'flex';
+      /* Any site can carry media: a plain <video>, a stream the sniffer saw in
+       * the network, or a page yt-dlp can extract. Not YouTube-only any more. */
+      var page = !isYtBrowsePage();
+      if (!items.length && !d.querySelector('video') && !isYtdlp(location.href)) {
+        fab.style.display = 'none';
+        closeSheet();
         return;
       }
-      badge.textContent = String(items.length);
+      list.appendChild(sectionTitle('Media on this page'));
+      if (items.length) {
+        for (var i = 0; i < items.length; i++) list.appendChild(row(items[i]));
+      } else {
+        var empty = d.createElement('div');
+        empty.textContent = 'No direct stream found yet.';
+        empty.style.cssText = 'padding:6px 2px 10px;font:400 13px system-ui,sans-serif;'
+          + 'color:rgba(255,255,255,.5)';
+        list.appendChild(empty);
+      }
+      /* A YouTube feed or search page is never one video, so the extractor row
+       * is the only thing that page does not get. */
+      if (page) {
+        list.appendChild(sectionTitle('Extract with yt-dlp'));
+        list.appendChild(row({ url: location.href, kind: 'page' }));
+      }
+      badge.textContent = String(items.length + (page ? 1 : 0));
       fab.style.display = 'flex';
-      for (var i = 0; i < items.length; i++) list.appendChild(row(items[i]));
     }
 
     fab.onclick = openSheet;
@@ -333,7 +350,7 @@
           items = [];
           render();
           setTimeout(render, 2000);
-        } else if (fab.style.display === 'none' && !isYtBrowsePage() && d.querySelector('video')) {
+        } else if (fab.style.display === 'none' && d.querySelector('video')) {
           /* A player that appears after the first render (SPA, lazy iframe)
            * still gets the button. */
           render();

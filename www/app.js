@@ -5013,10 +5013,13 @@ async function updateYtdlpCore(button) {
   }
   if (label) label.textContent = 'Checking for updates…';
   try {
-    await callPlugin('updateYtdlp');
-    toast('yt-dlp updated successfully');
+    const result = await callPlugin('updateYtdlp');
+    const status = result && result.status;
+    toast(status === 'already_up_to_date' ? 'yt-dlp is already up to date' : 'yt-dlp updated successfully');
   } catch (error) {
-    toast('Could not update yt-dlp');
+    /* The native message is the only clue when GitHub or the extractor fails. */
+    const message = error && error.message ? String(error.message) : '';
+    toast(message ? 'yt-dlp: ' + message.slice(0, 160) : 'Could not update yt-dlp');
   } finally {
     if (button && button.isConnected) {
       button.disabled = false;

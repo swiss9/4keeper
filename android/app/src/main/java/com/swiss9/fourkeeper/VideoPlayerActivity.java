@@ -13,9 +13,11 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.util.Rational;
 import android.view.Gravity;
+import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -37,13 +39,11 @@ public class VideoPlayerActivity extends Activity {
 
     public static final String EXTRA_URL = "video_url";
     public static final String EXTRA_KIND = "kind";
-    /** Set by the sniffer's Play button: open straight into the floating window. */
-    public static final String EXTRA_PIP = "pip";
 
     private ExoPlayer player;
     private PlayerView playerView;
+    private ProgressBar spinner;
     private FrameLayout root;
-    private boolean pipOnStart;
     private boolean bound;
     private String mediaUrl;
 
@@ -51,6 +51,17 @@ public class VideoPlayerActivity extends Activity {
         @Override
         public void onPlayerError(PlaybackException error) {
             showError();
+        }
+    };
+
+    /* The surface is black until the first frame: progress shows while the
+     * player is not READY, and again whenever it re-buffers. */
+    private final Player.Listener uiListener = new Player.Listener() {
+        @Override
+        public void onPlaybackStateChanged(int state) {
+            if (spinner != null) {
+                spinner.setVisibility(state == Player.STATE_READY ? View.GONE : View.VISIBLE);
+            }
         }
     };
 
@@ -80,6 +91,9 @@ public class VideoPlayerActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT
         ));
         root.addView(playerView);
+        spinner = new ProgressBar(this);
+        int spinnerSize = Math.round(40 * getResources().getDisplayMetrics().density);
+        root.addView(spinner, new FrameLayout.LayoutParams(spinnerSize, spinnerSize, Gravity.CENTER));
         setContentView(root);
 
         Intent intent = getIntent();
@@ -89,7 +103,6 @@ public class VideoPlayerActivity extends Activity {
             return;
         }
         mediaUrl = url;
-        pipOnStart = intent.getBooleanExtra(EXTRA_PIP, false);
 
         /* The player belongs to the service, so the service is what keeps the
          * audio alive; this activity only attaches to it. */
@@ -111,7 +124,13 @@ public class VideoPlayerActivity extends Activity {
         if (servicePlayer == null || isFinishing() || isDestroyed()) return;
         player = servicePlayer;
         playerView.setPlayer(player);
+        /* attach() also runs from onNewIntent, so the listeners are replaced
+         * instead of piling up. */
+        player.removeListener(errorListener);
+        player.removeListener(uiListener);
         player.addListener(errorListener);
+        player.addListener(uiListener);
+        spinner.setVisibility(View.VISIBLE);
         MediaItem current = player.getCurrentMediaItem();
         if (current == null || !mediaUrl.equals(current.mediaId)) {
             player.stop();
@@ -121,20 +140,21 @@ public class VideoPlayerActivity extends Activity {
         player.setPlayWhenReady(true);
     }
 
+    /* singleTask re-uses this instance, so a second Play tap arrived here as a
+     * no-op: mediaUrl never changed and attach() was never called again. */
     @Override
-    protected void onResume() {
-        super.onResume();
-        if (!pipOnStart) return;
-        pipOnStart = false;
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
-        try {
-            enterPictureInPictureMode(buildPipParams(false));
-        } catch (Exception ignored) {
-        }
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String url = intent == null ? null : intent.getStringExtra(EXTRA_URL);
+        if (url == null || url.isEmpty() || url.equals(mediaUrl)) return;
+        mediaUrl = url;
+        if (player != null) attach(player);
     }
 
     private void showError() {
         if (root == null || isFinishing()) return;
+        if (spinner != null) spinner.setVisibility(View.GONE);
         Toast.makeText(this, "This file cannot be played here", Toast.LENGTH_SHORT).show();
         TextView message = new TextView(this);
         message.setText("This file cannot be played here.\nTry downloading it instead.");
@@ -220,6 +240,7 @@ public class VideoPlayerActivity extends Activity {
          * owns it and keeps playing. */
         if (player != null) {
             player.removeListener(errorListener);
+            player.removeListener(uiListener);
             player = null;
         }
         if (playerView != null) {

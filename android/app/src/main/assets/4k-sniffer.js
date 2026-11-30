@@ -327,6 +327,10 @@
         }
         if (location.href !== lastHref) {
           lastHref = location.href;
+          /* The new page has its own media. YouTube swaps pages without a load,
+           * so nothing else clears these and the old video's button (and rows)
+           * stayed on the search page. */
+          items = [];
           render();
           setTimeout(render, 2000);
         } else if (fab.style.display === 'none' && !isYtBrowsePage() && d.querySelector('video')) {

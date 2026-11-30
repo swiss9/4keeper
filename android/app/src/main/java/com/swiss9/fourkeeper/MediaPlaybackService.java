@@ -65,6 +65,10 @@ public class MediaPlaybackService extends Service {
                  * player pauses it instead of the two mixing. */
                 true
             );
+            /* Keep decoding with the screen off (needs WAKE_LOCK) and pause when
+             * headphones are pulled out instead of blasting the speaker. */
+            player.setWakeMode(C.WAKE_MODE_LOCAL);
+            player.setHandleAudioBecomingNoisy(true);
             player.addListener(new Player.Listener() {
                 @Override
                 public void onPlaybackStateChanged(int state) {
@@ -107,7 +111,7 @@ public class MediaPlaybackService extends Service {
             if (player != null) player.pause();
             stopForegroundNow();
             stopSelf();
-            return START_NOT_STICKY;
+            return START_STICKY;
         }
         ExoPlayer active = getPlayer();
         if (session == null) {
@@ -124,7 +128,15 @@ public class MediaPlaybackService extends Service {
         /* Second pass: the notification now carries the media session token,
          * which is what gives it lock-screen controls. */
         goForeground();
-        return START_NOT_STICKY;
+        return START_STICKY;
+    }
+
+    /* Swiping the app away must not end the audio: the notification is the only
+     * handle left, so the foreground notification is re-posted. */
+    @Override
+    public void onTaskRemoved(Intent rootIntent) {
+        goForeground();
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override

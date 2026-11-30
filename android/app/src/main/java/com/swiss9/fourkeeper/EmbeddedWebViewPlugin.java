@@ -640,7 +640,10 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 ensureYtdlp();
                 /* Silent: no toast, no PluginCall, nothing on the UI thread. */
                 if (autoUpdateYtdlp) updateYtdlpCore();
-            } catch (Exception ignored) {
+            } catch (Exception error) {
+                /* Never ignored: an unpack failure here disables every yt-dlp
+                 * feature until the next launch, and logcat is the only trace. */
+                Log.e(TAG, "yt-dlp init failed", error);
             }
         });
         downloadStateFile = new File(getContext().getFilesDir(), "paused_downloads.json");
@@ -708,7 +711,8 @@ public class EmbeddedWebViewPlugin extends Plugin {
     }
 
     private FrameLayout rootView() {
-        return getActivity().findViewById(android.R.id.content);
+        Activity activity = getActivity();
+        return activity == null ? null : activity.findViewById(android.R.id.content);
     }
 
     private void persistSettings() {
@@ -1041,8 +1045,6 @@ public class EmbeddedWebViewPlugin extends Plugin {
             Intent intent = new Intent(activity, VideoPlayerActivity.class);
             intent.putExtra(VideoPlayerActivity.EXTRA_URL, target);
             intent.putExtra(VideoPlayerActivity.EXTRA_KIND, resolved);
-            /* Play floats the video over the page instead of replacing it. */
-            intent.putExtra(VideoPlayerActivity.EXTRA_PIP, true);
             try {
                 activity.startActivity(intent);
             } catch (Exception error) {
@@ -1475,6 +1477,18 @@ public class EmbeddedWebViewPlugin extends Plugin {
             } catch (Exception ignored) {
             }
             return true;
+        }
+
+        @Override
+        public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+            /* YouTube and X swap pages with pushState: onPageStarted never runs,
+             * so the previous page's streams stayed on the sheet and its button
+             * showed up on a search page. A changed main-frame URL clears them. */
+            if (isReload || url == null) return;
+            Tab tab = tabs.get(tabId);
+            if (tab == null || url.equals(tab.url)) return;
+            tab.url = url;
+            clearTabMedia(tabId, "navigation");
         }
 
         @Override
@@ -1931,7 +1945,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         int height = call.getInt("height", 0);
         int reserveBottom = call.getInt("reserveBottom", 0);
 
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             boolean unchanged = boundsApplied
                 && boundsX == x
                 && boundsY == y
@@ -1962,7 +1976,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         String url = call.getString("url", "");
         boolean activate = call.getData().optBoolean("activate", true);
 
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             Tab tab = createTabInternal(url == null ? "" : url.trim());
             if (activate || activeTabId == -1) {
                 activateTab(tab);
@@ -1980,7 +1994,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             call.reject("A tab id is required.");
             return;
         }
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             Tab tab = tabs.get(id);
             if (tab == null) {
                 call.reject("Unknown tab.");
@@ -2000,7 +2014,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             call.reject("A tab id is required.");
             return;
         }
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             if (!tabs.containsKey(id)) {
                 call.reject("Unknown tab.");
                 return;
@@ -2015,7 +2029,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
     @PluginMethod
     public void closeAllTabs(PluginCall call) {
         String url = call.getString("url", "");
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             for (Integer id : new ArrayList<>(tabs.keySet())) {
                 destroyTab(tabs.remove(id));
             }
@@ -2033,7 +2047,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
 
     @PluginMethod
     public void getTabs(PluginCall call) {
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             JSObject result = allTabsState();
             result.put("active", tabState(getActiveTab()));
             call.resolve(result);
@@ -2077,7 +2091,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             call.reject("A URL is required.");
             return;
         }
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             Tab tab = getActiveTab();
             if (tab == null) {
                 tab = createTabInternal(url);
@@ -2094,7 +2108,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
 
     @PluginMethod
     public void goBack(PluginCall call) {
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             Tab tab = getActiveTab();
             boolean moved = false;
             if (tab != null) {
@@ -2120,7 +2134,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
 
     @PluginMethod
     public void goForward(PluginCall call) {
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             Tab tab = getActiveTab();
             boolean moved = tab != null && tab.view.canGoForward();
             if (moved) tab.view.goForward();
@@ -2132,7 +2146,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
 
     @PluginMethod
     public void reload(PluginCall call) {
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             Tab tab = getActiveTab();
             if (tab != null) tab.view.reload();
         });
@@ -2141,7 +2155,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
 
     @PluginMethod
     public void stopLoading(PluginCall call) {
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             Tab tab = getActiveTab();
             if (tab != null) tab.view.stopLoading();
         });
@@ -2170,7 +2184,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         int sourceTabId = (tabId != null && tabId >= 0) ? tabId : activeTabId;
         final String targetUrl = url.trim();
         final String targetMime = mime == null ? "" : mime;
-        getActivity().runOnUiThread(() -> enqueueDownload(targetUrl, null, null, targetMime, sourceTabId));
+        runOnUi(call, () -> enqueueDownload(targetUrl, null, null, targetMime, sourceTabId));
         call.resolve();
     }
 
@@ -2192,7 +2206,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         int sourceTabId = (tabId != null && tabId >= 0) ? tabId : activeTabId;
         final String targetUrl = url.trim();
         final String targetName = filename == null ? "" : filename;
-        getActivity().runOnUiThread(() -> startHlsDownload(targetUrl, targetName, sourceTabId));
+        runOnUi(call, () -> startHlsDownload(targetUrl, targetName, sourceTabId));
         call.resolve();
     }
 
@@ -2221,7 +2235,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         final String targetDisposition = disposition;
         final String targetMime = mime == null ? "" : mime;
         final String targetAgent = userAgent == null ? "" : userAgent;
-        getActivity().runOnUiThread(
+        runOnUi(call, 
             () -> enqueueDownload(targetUrl, targetAgent, targetDisposition, targetMime, sourceTabId)
         );
         call.resolve();
@@ -2231,7 +2245,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
     public void setVisibility(PluginCall call) {
         boolean visible = call.getBoolean("visible", true);
         browserVisible = visible;
-        getActivity().runOnUiThread(this::applyActiveVisibility);
+        runOnUi(call, this::applyActiveVisibility);
         call.resolve();
     }
 
@@ -2244,7 +2258,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
     @PluginMethod
     public void setSnifferEnabled(PluginCall call) {
         snifferEnabled = call.getBoolean("enabled", true);
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             if (!snifferEnabled) {
                 for (Tab tab : tabs.values()) {
                     try {
@@ -2273,7 +2287,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
     public void setVisible(PluginCall call) {
         boolean visible = call.getBoolean("visible", true);
         browserVisible = visible;
-        getActivity().runOnUiThread(this::applyActiveVisibility);
+        runOnUi(call, this::applyActiveVisibility);
         call.resolve();
     }
 
@@ -2281,14 +2295,14 @@ public class EmbeddedWebViewPlugin extends Plugin {
     public void setWebViewVisibility(PluginCall call) {
         boolean visible = call.getBoolean("visible", true);
         browserVisible = visible;
-        getActivity().runOnUiThread(this::applyActiveVisibility);
+        runOnUi(call, this::applyActiveVisibility);
         call.resolve();
     }
 
     @PluginMethod
     public void setUiOverlay(PluginCall call) {
         boolean overlay = call.getBoolean("active", false);
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             makeBridgeTransparent();
             uiOverlayActive = overlay;
             if (overlay) {
@@ -2310,15 +2324,20 @@ public class EmbeddedWebViewPlugin extends Plugin {
             call.reject("Invalid color.");
             return;
         }
-        getActivity().runOnUiThread(() -> {
-            getActivity().getWindow().getDecorView().setBackgroundColor(color);
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("The app is not in the foreground.");
+            return;
+        }
+        activity.runOnUiThread(() -> {
+            activity.getWindow().getDecorView().setBackgroundColor(color);
             call.resolve();
         });
     }
 
     @PluginMethod
     public void captureScreenshot(PluginCall call) {
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             Tab tab = getActiveTab();
             if (tab == null) {
                 call.reject("WebView is not available.");
@@ -2397,7 +2416,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         if (data.has("autoUpdateYtdlp")) autoUpdateYtdlp = data.optBoolean("autoUpdateYtdlp", true);
 
         persistSettings();
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             for (Tab tab : tabs.values()) {
                 applySettingsTo(tab.view);
                 syncFingerprintScript(tab);
@@ -2414,7 +2433,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
     public void setWebDarkMode(PluginCall call) {
         webDarkMode = call.getBoolean("enabled", false);
         persistSettings();
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             for (Tab tab : tabs.values()) {
                 applyDarkMode(tab.view);
             }
@@ -2426,7 +2445,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
     public void setDarkMode(PluginCall call) {
         webDarkMode = call.getBoolean("enabled", false);
         persistSettings();
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             for (Tab tab : tabs.values()) {
                 applyDarkMode(tab.view);
             }
@@ -2439,7 +2458,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         boolean enabled = call.getBoolean("enabled", true);
         desktopMode = enabled;
         persistSettings();
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             for (Tab tab : tabs.values()) {
                 applySettingsTo(tab.view);
             }
@@ -2455,7 +2474,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
     @PluginMethod
     public void toggleReadingMode(PluginCall call) {
         boolean enabled = call.getBoolean("enabled", true);
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             Tab tab = getActiveTab();
             if (tab == null) {
                 JSObject result = new JSObject();
@@ -2482,7 +2501,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
 
     @PluginMethod
     public void getReadingMode(PluginCall call) {
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             Tab tab = getActiveTab();
             if (tab == null) {
                 JSObject result = new JSObject();
@@ -2544,7 +2563,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
 
     @PluginMethod
     public void getNavigationState(PluginCall call) {
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             Tab tab = getActiveTab();
             JSObject result = new JSObject();
             result.put("canGoBack", canGoBack(tab));
@@ -2561,7 +2580,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         boolean clearHistory = call.getBoolean("history", true);
         boolean downloads = call.getBoolean("downloads", false);
         if (cookies) clearCookiesAndStorage();
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             for (Tab tab : tabs.values()) {
                 if (cache) tab.view.clearCache(true);
                 if (clearHistory) tab.view.clearHistory();
@@ -2589,7 +2608,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
 
     @PluginMethod
     public void clearCache(PluginCall call) {
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             for (Tab tab : tabs.values()) {
                 tab.view.clearCache(true);
             }
@@ -2842,8 +2861,10 @@ public class EmbeddedWebViewPlugin extends Plugin {
     }
 
     private void registerCreateDocumentLauncher() {
+        Activity activity = getActivity();
+        if (activity == null) return;
         try {
-            createDocumentLauncher = getActivity().registerForActivityResult(
+            createDocumentLauncher = activity.registerForActivityResult(
                 new ActivityResultContracts.CreateDocument("*/*"),
                 uri -> {
                     PendingDownload pending = pendingDownload;
@@ -3256,19 +3277,28 @@ public class EmbeddedWebViewPlugin extends Plugin {
      * files-dir path the next execute() uses, so it applies at once. Blocking,
      * so only the yt-dlp thread calls it.
      */
-    private void updateYtdlpCore() throws Exception {
+    private YoutubeDL.UpdateStatus updateYtdlpCore() throws Exception {
         ensureYtdlp();
-        YoutubeDL.getInstance().updateYoutubeDL(getContext(), YoutubeDL.UpdateChannel._STABLE);
+        return YoutubeDL.getInstance().updateYoutubeDL(getContext(), YoutubeDL.UpdateChannel._STABLE);
     }
 
     @PluginMethod
     public void updateYtdlp(PluginCall call) {
-        ytdlpExecutor.execute(() -> {
+        ExecutorService executor = ytdlpExecutor;
+        if (executor == null) {
+            call.reject("The downloader is not ready yet.");
+            return;
+        }
+        executor.execute(() -> {
             try {
-                updateYtdlpCore();
-                call.resolve();
+                YoutubeDL.UpdateStatus status = updateYtdlpCore();
+                JSObject result = new JSObject();
+                result.put("status", status == YoutubeDL.UpdateStatus.DONE ? "updated" : "already_up_to_date");
+                call.resolve(result);
             } catch (Exception error) {
-                /* Offline or rate-limited: the installed binary still works. */
+                /* Offline or rate-limited: the installed binary still works, but
+                 * the reason has to reach logcat and the user. */
+                Log.e(TAG, "yt-dlp update failed", error);
                 String message = error.getMessage();
                 call.reject("Could not update yt-dlp" + (message == null ? "" : ": " + message));
             }
@@ -3280,27 +3310,27 @@ public class EmbeddedWebViewPlugin extends Plugin {
      * build their media inside their own player, so there is no stream URL to
      * sniff: yt-dlp picks the best video+audio pair and ffmpeg merges them.
      */
-    private void startYtdlpDownload(String url, int sourceTabId, String title, String formatId) {
+    private long startYtdlpDownload(String url, int sourceTabId, String title, String formatId) {
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             toast("Only http(s) pages can be downloaded.");
-            return;
+            return -1L;
         }
         ExecutorService executor = ytdlpExecutor;
         if (executor == null) {
             toast("The downloader is not ready yet.");
-            return;
+            return -1L;
         }
         /* No format chosen yet: list them and let the sheet pick. The probe only
          * simulates, so it costs one extractor run and no bytes. */
         if (formatId == null) {
             probeYtdlpFormats(url, sourceTabId, title);
-            return;
+            return -1L;
         }
         File dir = getContext().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
         if (dir == null) dir = new File(getContext().getFilesDir(), "Download");
         if (!dir.exists() && !dir.mkdirs()) {
             toast("Could not create the download folder.");
-            return;
+            return -1L;
         }
         String host = Uri.parse(url).getHost();
         if (host == null || host.isEmpty()) host = "Video";
@@ -3330,7 +3360,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             addDownloadRecord(record);
         } catch (Exception error) {
             toast("Could not start the yt-dlp download.");
-            return;
+            return -1L;
         }
 
         JSObject started = new JSObject();
@@ -3426,6 +3456,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             notifyListeners("downloadFinished", finished);
             if (downloadNotifications) toast("Downloaded " + output.getName());
         });
+        return id;
     }
 
     /** One line per format; tabs keep "audio only" and "1920x1080" parseable. */
@@ -3596,8 +3627,10 @@ public class EmbeddedWebViewPlugin extends Plugin {
         }
         String title = call.getString("title", "");
         Integer tab = call.getInt("tabId");
-        startYtdlpDownload(url, tab == null ? activeTabId : tab, title, formatId);
-        call.resolve();
+        long id = startYtdlpDownload(url, tab == null ? activeTabId : tab, title, formatId);
+        JSObject result = new JSObject();
+        result.put("id", id);
+        call.resolve(result);
     }
 
     /* --print after_move:filepath prints the finished path on its own line, so
@@ -3802,14 +3835,14 @@ public class EmbeddedWebViewPlugin extends Plugin {
             Uri fileUri = Uri.fromFile(target);
             boolean isPdf = isPdf(filename, mime);
             if (autoOpenDownload || (autoOpenPdf && isPdf)) {
-                getActivity().runOnUiThread(() -> startViewIntent(fileUri, mime));
+                runOnUi(() -> startViewIntent(fileUri, mime));
             }
             JSObject data = new JSObject();
             data.put("id", id);
             data.put("filename", filename);
             data.put("url", url);
             data.put("tabId", sourceTabId);
-            getActivity().runOnUiThread(() -> notifyListeners("downloadFinished", data));
+            runOnUi(() -> notifyListeners("downloadFinished", data));
         } catch (Exception error) {
             bytes = downloader.getDownloadedBytes();
             total = downloader.getTotalBytes();
@@ -3948,13 +3981,13 @@ public class EmbeddedWebViewPlugin extends Plugin {
             if (downloadNotifications) toast("Downloaded " + filename);
             boolean isPdf = isPdf(filename, mime);
             if (autoOpenDownload || (autoOpenPdf && isPdf)) {
-                getActivity().runOnUiThread(() -> startViewIntent(target, mime));
+                runOnUi(() -> startViewIntent(target, mime));
             }
             JSObject data = new JSObject();
             data.put("id", id);
             data.put("filename", filename);
             data.put("tabId", sourceTabId);
-            getActivity().runOnUiThread(() -> notifyListeners("downloadFinished", data));
+            runOnUi(() -> notifyListeners("downloadFinished", data));
         } catch (Exception error) {
             updateCustomRecord(id, "failed", bytes, total);
             notifyDownloadProgress(id, bytes, total, "failed");
@@ -3973,7 +4006,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
     }
 
     private void notifyDownloadProgress(long id, long bytes, long total, String status) {
-        getActivity().runOnUiThread(() -> {
+        runOnUi(() -> {
             JSObject data = new JSObject();
             data.put("id", id);
             data.put("bytes", bytes);
@@ -3989,6 +4022,25 @@ public class EmbeddedWebViewPlugin extends Plugin {
         Activity activity = getActivity();
         if (activity == null) return;
         activity.runOnUiThread(() -> Toast.makeText(getContext(), message, Toast.LENGTH_SHORT).show());
+    }
+
+    /**
+     * getActivity() is null whenever the bridge outlives its activity (PiP, a
+     * recreation, a worker still running), so every UI hop goes through here.
+     * With a PluginCall the promise is rejected instead of hanging forever.
+     */
+    private boolean runOnUi(PluginCall call, Runnable action) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            if (call != null) call.reject("The app is not in the foreground.");
+            return false;
+        }
+        activity.runOnUiThread(action);
+        return true;
+    }
+
+    private boolean runOnUi(Runnable action) {
+        return runOnUi(null, action);
     }
 
     private static String downloadStatus(int status) {
@@ -4105,7 +4157,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
         );
-        getActivity().runOnUiThread(() -> {
+        runOnUi(call, () -> {
             try {
                 startActivityForResult(call, intent, "folderPicked");
             } catch (Exception error) {
@@ -4291,7 +4343,12 @@ public class EmbeddedWebViewPlugin extends Plugin {
             intent.setType(mime == null || mime.isEmpty() ? "*/*" : mime);
             intent.putExtra(Intent.EXTRA_STREAM, uri);
             intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            getActivity().startActivity(Intent.createChooser(intent, "Share file"));
+            Activity activity = getActivity();
+            if (activity == null) {
+                call.reject("The app is not in the foreground.");
+                return;
+            }
+            activity.startActivity(Intent.createChooser(intent, "Share file"));
             call.resolve();
         } catch (Exception error) {
             call.reject("No app can share this file.");

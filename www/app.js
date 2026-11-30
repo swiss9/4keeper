@@ -4913,6 +4913,13 @@ function renderSettingsRoot() {
         ${settingRowToggle('autoUpdateYtdlp', 'Auto-update extractors', 'Fetch the latest yt-dlp when the app starts')}
         ${settingRowAction('download', 'Check for Updates Now', 'Download the latest yt-dlp extractors', 'ytdlpUpdate')}
       `) +
+      settingSection('YouTube Authentication', `
+        ${settingRowAction('upload', 'Import cookies.txt', 'Sign yt-dlp in as your YouTube account', 'importCookies')}
+        <div class="setting-note">Export cookies from your PC using 'Get cookies.txt LOCALLY' extension and import here to bypass YouTube's sign-in.</div>
+      `) +
+      settingSection('Background Playback', `
+        ${settingRowAction('video', 'Disable Battery Optimization', 'Stop Doze from freezing audio when the screen is off', 'batteryOptimization')}
+      `) +
       settingSection('Appearance', `
         ${settingRowButton('palette', 'App theme', 'System, light, dark or AMOLED', themeLabel(), 'theme')}
       `) +
@@ -5026,6 +5033,29 @@ async function updateYtdlpCore(button) {
       button.removeAttribute('aria-busy');
     }
     if (label) label.textContent = 'Check for Updates Now';
+  }
+}
+
+/* The picker is the only way in: the WebView jar is a live session, not a file
+ * yt-dlp can read. Cancelling it is not an error. */
+async function importCookies(button) {
+  if (button) button.setAttribute('aria-busy', 'true');
+  try {
+    await callPlugin('importCookies');
+    toast('cookies.txt imported');
+  } catch (error) {
+    const message = error && error.message ? String(error.message) : '';
+    if (message && !/No file selected/i.test(message)) toast(message.slice(0, 160));
+  } finally {
+    if (button && button.isConnected) button.removeAttribute('aria-busy');
+  }
+}
+
+async function requestBatteryOptimizationExemption() {
+  try {
+    await callPlugin('requestIgnoreBatteryOptimizations');
+  } catch (error) {
+    toast('Could not open battery settings');
   }
 }
 
@@ -5196,6 +5226,12 @@ function handleSettingsAction(action) {
       break;
     case 'ytdlpUpdate':
       updateYtdlpCore(dom.settingsPage.querySelector('[data-action="ytdlpUpdate"]'));
+      break;
+    case 'importCookies':
+      importCookies(dom.settingsPage.querySelector('[data-action="importCookies"]'));
+      break;
+    case 'batteryOptimization':
+      requestBatteryOptimizationExemption();
       break;
     case 'adblockAdd': {
       const input = document.getElementById('adblockCustomUrl');

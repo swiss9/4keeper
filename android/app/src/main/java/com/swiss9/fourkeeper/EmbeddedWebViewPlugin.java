@@ -26,6 +26,7 @@ import android.os.Looper;
 import android.os.StatFs;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.util.Base64;
 import android.util.Log;
 import android.util.TypedValue;
@@ -98,8 +99,6 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.FileOutputStream;
-import java.io.OutputStreamWriter;
-import java.io.Writer;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
@@ -1038,14 +1037,20 @@ public class EmbeddedWebViewPlugin extends Plugin {
      * activity explicitly, so no intent filter has to resolve it. */
     private void openPlayer(String url, String kind) {
         Activity activity = getActivity();
-        if (activity == null || url == null || url.isEmpty()) return;
+        if (activity == null) {
+            toast("The app is not in the foreground.");
+            return;
+        }
+        if (url == null || url.isEmpty()) return;
         final String target = url;
         final String resolved = kind == null ? "" : kind;
         activity.runOnUiThread(() -> {
             Intent intent = new Intent(activity, VideoPlayerActivity.class);
             intent.putExtra(VideoPlayerActivity.EXTRA_URL, target);
             intent.putExtra(VideoPlayerActivity.EXTRA_KIND, resolved);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             try {
+                Toast.makeText(activity, "Launching Player...", Toast.LENGTH_SHORT).show();
                 activity.startActivity(intent);
             } catch (Exception error) {
                 Log.e(TAG, "Could not open the player", error);
@@ -1069,7 +1074,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 YoutubeDLRequest request = new YoutubeDLRequest(page);
                 request.addOption("--no-playlist");
                 request.addOption("-f", "best[acodec!=none][vcodec!=none]/best");
-                File cookies = ytdlpCookies(page);
+                File cookies = youtubeCookiesFile();
                 if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
                 request.addOption("-g");
                 YoutubeDLResponse response = YoutubeDL.getInstance().execute(request, null, null);
@@ -3298,8 +3303,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 /* Offline or rate-limited: the installed binary still works, but
                  * the reason has to reach logcat and the user. */
                 Log.e(TAG, "yt-dlp update failed", error);
-                String message = error.getMessage();
-                call.reject("Could not update yt-dlp" + (message == null ? "" : ": " + message));
+                call.reject("Update failed. The bundled yt-dlp may be outdated and blocked by YouTube.");
             }
         });
     }
@@ -3384,7 +3388,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 ensureYtdlp();
                 YoutubeDLRequest request = new YoutubeDLRequest(url);
                 request.addOption("-f", ytdlpFormatSelector(formatId));
-                File cookies = ytdlpCookies(url);
+                File cookies = youtubeCookiesFile();
                 if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
                 request.addOption("-o", new File(job, "%(title)s.%(ext)s").getAbsolutePath());
                 /* One tap on a watch page must not queue its whole playlist. */
@@ -3495,39 +3499,11 @@ public class EmbeddedWebViewPlugin extends Plugin {
         toast("yt-dlp failed: " + firstLine(text));
     }
 
-    /* yt-dlp needs the browser cookies for age gates, region locks and
-     * member-only formats, and the WebView already holds them for this site.
-     * Netscape format: domain, include-subdomains, path, secure, expiry, name,
-     * value. The domain has to be the site itself (.youtube.com), never a
-     * subdomain, or yt-dlp only matches the exact host it was given. */
-    private File ytdlpCookies(String url) {
-        try {
-            Uri parsed = Uri.parse(url);
-            String host = parsed.getHost();
-            String header = CookieManager.getInstance().getCookie(url);
-            if (host == null || header == null || header.isEmpty()) return null;
-            host = host.toLowerCase(Locale.US).replaceFirst("^(www|m|music)\\.", "");
-            String domain = "." + host;
-            String secure = "https".equalsIgnoreCase(parsed.getScheme()) ? "TRUE" : "FALSE";
-            long expires = System.currentTimeMillis() / 1000L + 86400L * 30L;
-            StringBuilder text = new StringBuilder("# Netscape HTTP Cookie File\n");
-            for (String pair : header.split(";")) {
-                int equals = pair.indexOf('=');
-                if (equals <= 0) continue;
-                String name = pair.substring(0, equals).trim();
-                if (name.isEmpty()) continue;
-                text.append(domain).append('\t').append("TRUE\t/\t").append(secure).append('\t')
-                    .append(expires).append('\t')
-                    .append(name).append('\t').append(pair.substring(equals + 1).trim()).append('\n');
-            }
-            File file = new File(getContext().getCacheDir(), "ytdlp_cookies.txt");
-            try (Writer writer = new OutputStreamWriter(new FileOutputStream(file), "UTF-8")) {
-                writer.write(text.toString());
-            }
-            return file;
-        } catch (Exception error) {
-            return null;
-        }
+    /* Cookies come only from the file the user imports in Settings: the WebView
+     * jar is a live session token, not a Netscape file yt-dlp can consume. */
+    private File youtubeCookiesFile() {
+        File file = new File(getContext().getFilesDir(), "youtube_cookies.txt");
+        return file.isFile() && file.length() > 0 ? file : null;
     }
 
     /* Lists the formats of a page so the sheet can offer resolutions instead of
@@ -3547,7 +3523,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 YoutubeDLRequest request = new YoutubeDLRequest(url);
                 request.addOption("--no-playlist");
                 request.addOption("--no-warnings");
-                File cookies = ytdlpCookies(url);
+                File cookies = youtubeCookiesFile();
                 if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
                 request.addOption("--print", YTDLP_FORMAT_TEMPLATE);
                 YoutubeDLResponse response = YoutubeDL.getInstance().execute(request, null, null);
@@ -4146,6 +4122,78 @@ public class EmbeddedWebViewPlugin extends Plugin {
             result.put("totalBytes", 0);
         }
         call.resolve(result);
+    }
+
+    /* The WebView cookie jar cannot be turned into a Netscape file, so the user
+     * imports one exported from a desktop browser. */
+    @PluginMethod
+    public void importCookies(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        /* Any type: some providers report a .txt file as octet-stream and a
+         * narrow filter would hide the file the user came to pick. */
+        intent.setType("*/*");
+        runOnUi(call, () -> {
+            try {
+                startActivityForResult(call, intent, "cookiesPicked");
+            } catch (Exception error) {
+                call.reject("Could not open the file picker");
+            }
+        });
+    }
+
+    @ActivityCallback
+    private void cookiesPicked(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            call.reject("No file selected");
+            return;
+        }
+        try (InputStream in = getContext().getContentResolver().openInputStream(result.getData().getData())) {
+            if (in == null) {
+                call.reject("Could not read that file");
+                return;
+            }
+            File target = new File(getContext().getFilesDir(), "youtube_cookies.txt");
+            try (OutputStream out = new FileOutputStream(target)) {
+                byte[] buffer = new byte[8192];
+                int read;
+                while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
+            }
+            JSObject resultObject = new JSObject();
+            resultObject.put("path", target.getAbsolutePath());
+            call.resolve(resultObject);
+        } catch (Exception error) {
+            Log.e(TAG, "Could not import cookies", error);
+            call.reject("Could not import that file");
+        }
+    }
+
+    /* Doze freezes the WebView and the player, so the exemption is offered from
+     * Settings instead of being pushed at launch. */
+    @PluginMethod
+    public void requestIgnoreBatteryOptimizations(PluginCall call) {
+        runOnUi(call, () -> {
+            try {
+                Intent intent = new Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:" + getContext().getPackageName())
+                );
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(intent);
+                call.resolve();
+            } catch (Exception error) {
+                /* Some ROMs hide the direct dialog; the settings list still works. */
+                try {
+                    Intent fallback = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                    fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(fallback);
+                    call.resolve();
+                } catch (Exception hidden) {
+                    call.reject("Could not open battery settings");
+                }
+            }
+        });
     }
 
     @PluginMethod

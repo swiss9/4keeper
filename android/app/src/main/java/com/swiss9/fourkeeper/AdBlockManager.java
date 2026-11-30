@@ -51,7 +51,10 @@ public class AdBlockManager {
      * /banner.gif forms that carry no trailing slash. A slash before the name
      * keeps /downloads/ and /banner-upload/ out of the match. */
     private static final Pattern AD_PATH = Pattern.compile(
-        "/(?:ads?|banners?|popunder|sponsored)(?:/|\\.|$)",
+        "/(?:ads?|banners?|popunder|sponsored)(?:/|\\.|$)"
+            /* Also matched anywhere in the URL, so the big ad networks stay
+             * blocked before the lists finish downloading on a fresh install. */
+            + "|doubleclick|googleads|googlesyndication|adservice",
         Pattern.CASE_INSENSITIVE
     );
 

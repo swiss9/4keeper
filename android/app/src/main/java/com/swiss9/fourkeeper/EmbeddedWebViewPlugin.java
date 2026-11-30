@@ -1014,7 +1014,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             if (activity == null) return;
             final String target = url;
             final String title = titleText == null ? "" : titleText.trim();
-            activity.runOnUiThread(() -> startYtdlpDownload(target, tabId, title, null));
+            activity.runOnUiThread(() -> startYtdlpDownload(target, tabId, title, null, null));
         }
 
         @JavascriptInterface
@@ -1099,7 +1099,9 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 YoutubeDLRequest request = new YoutubeDLRequest(page);
                 request.addOption("--no-playlist");
                 addYoutubeWorkarounds(request);
-                request.addOption("-f", "best[acodec!=none][vcodec!=none]/best");
+                /* mp4 first: ExoPlayer opens it on every device, while a vp9 or
+                 * av01 stream from /best fails with "cannot be played". */
+                request.addOption("-f", "best[ext=mp4]/best[acodec!=none][vcodec!=none]/best");
                 File cookies = youtubeCookiesFile();
                 if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
                 request.addOption("-g");
@@ -3348,7 +3350,8 @@ public class EmbeddedWebViewPlugin extends Plugin {
      * build their media inside their own player, so there is no stream URL to
      * sniff: yt-dlp picks the best video+audio pair and ffmpeg merges them.
      */
-    private long startYtdlpDownload(String url, int sourceTabId, String title, String formatId) {
+    private long startYtdlpDownload(String url, int sourceTabId, String title, String formatId,
+                                    String customName) {
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             toast("Only http(s) pages can be downloaded.");
             return -1L;
@@ -3425,7 +3428,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 request.addOption("-f", ytdlpFormatSelector(formatId));
                 File cookies = youtubeCookiesFile();
                 if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
-                request.addOption("-o", new File(job, "%(title)s.%(ext)s").getAbsolutePath());
+                request.addOption("-o", new File(job, safeYtdlpName(customName) + ".%(ext)s").getAbsolutePath());
                 /* One tap on a watch page must not queue its whole playlist. */
                 request.addOption("--no-playlist");
                 addYoutubeWorkarounds(request);
@@ -3516,6 +3519,18 @@ public class EmbeddedWebViewPlugin extends Plugin {
         return formatId + "+bestaudio/" + formatId;
     }
 
+    /* The name the sheet asked for, with the characters no filesystem accepts
+     * replaced. An empty pick keeps yt-dlp's own %(title)s template. */
+    private static String safeYtdlpName(String name) {
+        if (name == null) return "%(title)s";
+        String clean = name.replaceAll("[\\\\/:*?\"<>|\\r\\n\\t]", " ").trim();
+        if (clean.isEmpty()) return "%(title)s";
+        if (clean.length() > 90) clean = clean.substring(0, 90).trim();
+        /* A bare % is read as an output-template field ("100% real" made yt-dlp
+         * abort), so a user name escapes every percent before it reaches -o. */
+        return clean.replace("%", "%%");
+    }
+
     /* The failure the user has to see: yt-dlp's own stderr text, untruncated, so
      * the failed row can show all of it and the toast only its first line. */
     private void notifyYtdlpError(long id, String message) {
@@ -3586,7 +3601,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 /* Nothing to choose from: fall back to the old best-effort pick
                  * instead of an error the user cannot act on. */
                 Log.d(TAG, "yt-dlp formats failed: " + url + " " + error);
-                startYtdlpDownload(url, sourceTabId, title, "bestvideo+bestaudio/best");
+                startYtdlpDownload(url, sourceTabId, title, "bestvideo+bestaudio/best", null);
                 return;
             }
             JSObject data = new JSObject();
@@ -3651,8 +3666,9 @@ public class EmbeddedWebViewPlugin extends Plugin {
             return;
         }
         String title = call.getString("title", "");
+        String customName = call.getString("customName", "");
         Integer tab = call.getInt("tabId");
-        long id = startYtdlpDownload(url, tab == null ? activeTabId : tab, title, formatId);
+        long id = startYtdlpDownload(url, tab == null ? activeTabId : tab, title, formatId, customName);
         JSObject result = new JSObject();
         result.put("id", id);
         call.resolve(result);
@@ -3742,7 +3758,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         /* A watch page has no stream of its own, so the plain downloader would
          * save the HTML player as a video. yt-dlp extracts the real file. */
         if (isYtdlpPage(url)) {
-            startYtdlpDownload(url, sourceTabId, filename, null);
+            startYtdlpDownload(url, sourceTabId, filename, null, null);
             return true;
         }
         File dir = getContext().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);

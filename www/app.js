@@ -299,6 +299,7 @@ const dom = {
   ytdlpFormatsSheet: $('ytdlpFormatsSheet'),
   ytdlpFormatsBackdrop: $('ytdlpFormatsBackdrop'),
   ytdlpFormatsName: $('ytdlpFormatsName'),
+  ytdlpFormatsCustomName: $('ytdlpFormatsCustomName'),
   ytdlpFormatsList: $('ytdlpFormatsList'),
   ytdlpFormatsCancel: $('ytdlpFormatsCancel'),
   dlMenuSheet: $('dlMenuSheet'),
@@ -2750,6 +2751,12 @@ function openYtdlpFormats(data) {
   if (dom.ytdlpFormatsName) {
     dom.ytdlpFormatsName.textContent = pendingYtdlpFormats.title || hostOf(url) || 'Video';
   }
+  /* Prefilled with the title so downloading keeps the name; the user edits it
+   * in place when the site's title is 90 characters of SEO noise. */
+  if (dom.ytdlpFormatsCustomName) {
+    dom.ytdlpFormatsCustomName.value =
+      pendingYtdlpFormats.title || hostOf(url) || '';
+  }
   if (dom.ytdlpFormatsList) {
     dom.ytdlpFormatsList.textContent = '';
     /* "Best" stays first: most people never want to think about codecs. */
@@ -2794,11 +2801,15 @@ function ytdlpFormatRow(format) {
 function startYtdlpFormat(formatId) {
   const pending = pendingYtdlpFormats;
   if (!pending) return;
+  const customName = dom.ytdlpFormatsCustomName
+    ? dom.ytdlpFormatsCustomName.value.trim()
+    : '';
   closeYtdlpFormats();
   callPlugin('startYtdlpDownload', {
     url: pending.url,
     formatId: String(formatId || ''),
     title: pending.title,
+    customName,
     tabId: pending.tabId
   }).then(() => {
     toast('Downloading\u2026');

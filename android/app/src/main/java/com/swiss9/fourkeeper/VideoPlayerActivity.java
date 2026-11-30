@@ -155,9 +155,9 @@ public class VideoPlayerActivity extends Activity {
     private void showError() {
         if (root == null || isFinishing()) return;
         if (spinner != null) spinner.setVisibility(View.GONE);
-        Toast.makeText(this, "This file cannot be played here", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "Format not supported. Try downloading instead.", Toast.LENGTH_LONG).show();
         TextView message = new TextView(this);
-        message.setText("This file cannot be played here.\nTry downloading it instead.");
+        message.setText("Format not supported.\nTry downloading it instead.");
         message.setTextColor(Color.parseColor("#a1a1aa"));
         message.setTextSize(14f);
         message.setGravity(Gravity.CENTER);

@@ -4272,6 +4272,11 @@ html.page-behind .browser {
   text-overflow: ellipsis;
 }
 
+/* Name editor under the title line: the sheet is a prompt, not a form. */
+#ytdlpFormatsCustomName {
+  margin: 10px 0 2px;
+}
+
 .ytdlp-list {
   display: flex;
   flex-direction: column;

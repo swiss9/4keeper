@@ -4338,10 +4338,9 @@ public class EmbeddedWebViewPlugin extends Plugin {
     }
 
     /* Pasted into the settings text area: no clipboard read, no file picker and
-     * no file manager, which is the one path that works on every Android. */
-    @PluginMethod
-    /* The textarea holds a cookies.txt the user exported elsewhere; it is
-     * already the Netscape format yt-dlp reads, so it is written verbatim. */
+     * no file manager, which is the one path that works on every Android. The
+     * text is a cookies.txt exported elsewhere, already the Netscape format
+     * yt-dlp reads, so it is written verbatim. */
     @PluginMethod
     public void saveCookiesText(PluginCall call) {
         String text = call.getString("text", "");

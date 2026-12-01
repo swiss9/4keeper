@@ -337,6 +337,12 @@
       <p id="ytdlpFormatsName" class="ytdlp-name">Video</p>
       <input id="ytdlpFormatsCustomName" class="text-input" type="text" autocomplete="off"
         spellcheck="false" aria-label="File name" placeholder="File name">
+      <div id="ytdlpFormatsTabs" class="ytdlp-tabs" role="tablist" aria-label="Format type">
+        <button class="ytdlp-tab is-active" type="button" role="tab" aria-selected="true"
+          data-ytdlp-tab="video">Video</button>
+        <button class="ytdlp-tab" type="button" role="tab" aria-selected="false"
+          data-ytdlp-tab="audio">Audio</button>
+      </div>
       <div id="ytdlpFormatsList" class="ytdlp-list" role="listbox" aria-label="Available formats"></div>
       <div class="prompt-actions">
         <button id="ytdlpFormatsCancel" class="prompt-btn is-secondary" type="button">Cancel</button>
@@ -505,7 +511,7 @@
           <svg class="icon" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5"/><path d="M5 21h14"/></svg>
           <div class="drawer-row-main">
             <span class="drawer-row-label">Downloader Settings</span>
-            <span class="drawer-row-desc">Folder, speed limit, max downloads, theme</span>
+            <span class="drawer-row-desc">Speed limit, downloads, theme</span>
           </div>
           <svg class="icon icon-sm drawer-chevron" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg>
         </button>

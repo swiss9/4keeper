@@ -18,7 +18,10 @@ import androidx.media.app.NotificationCompat.MediaStyle;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Player;
+import androidx.media3.datasource.DefaultDataSource;
+import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.session.MediaSession;
 
 /**
@@ -55,7 +58,18 @@ public class MediaPlaybackService extends Service {
         if (player == null) {
             /* Application context: the player must not hold the activity that
              * happened to start it. */
-            player = new ExoPlayer.Builder(getApplicationContext()).build();
+            /* A browser user agent: CDNs that reject unknown clients answer 403
+             * to ExoPlayer's own UA, which then looks like "format not
+             * supported" in the player. */
+            DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
+                .setUserAgent("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 "
+                    + "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+                .setAllowCrossProtocolRedirects(true);
+            player = new ExoPlayer.Builder(
+                getApplicationContext(),
+                new DefaultMediaSourceFactory(getApplicationContext())
+                    .setDataSourceFactory(new DefaultDataSource.Factory(getApplicationContext(), http))
+            ).build();
             player.setAudioAttributes(
                 new AudioAttributes.Builder()
                     .setUsage(C.USAGE_MEDIA)

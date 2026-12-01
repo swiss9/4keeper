@@ -2619,6 +2619,19 @@ label.setting-row:active,
   color: var(--muted);
 }
 
+/* Paste box for cookies.txt: monospace, tall enough for a few lines. The
+ * element selector beats .text-input's own width/height. */
+textarea.cookie-input {
+  box-sizing: border-box;
+  height: auto;
+  min-height: 108px;
+  width: calc(100% - 36px);
+  margin: 10px 18px;
+  padding: 10px 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
 /* ------------------------------------------------------------- Choice list */
 
 .choice-list {
@@ -4285,6 +4298,41 @@ html.page-behind .browser {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding-right: 2px;
+}
+
+/* Video / Audio switch above the list. */
+.ytdlp-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--card-premium-border);
+  border-radius: 12px;
+  background: var(--field-premium);
+}
+
+.ytdlp-tab {
+  flex: 1;
+  min-height: 38px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+.ytdlp-tab.is-active {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.ytdlp-empty {
+  margin: 0;
+  padding: 18px 4px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
 }
 
 .ytdlp-row {

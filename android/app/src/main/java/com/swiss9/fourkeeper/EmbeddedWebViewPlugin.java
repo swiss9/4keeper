@@ -1095,13 +1095,14 @@ public class EmbeddedWebViewPlugin extends Plugin {
         executor.execute(() -> {
             String stream = null;
             try {
+                toast("Extracting stream\u2026");
                 ensureYtdlp();
                 YoutubeDLRequest request = new YoutubeDLRequest(page);
                 request.addOption("--no-playlist");
                 addYoutubeWorkarounds(request);
                 /* mp4 first: ExoPlayer opens it on every device, while a vp9 or
                  * av01 stream from /best fails with "cannot be played". */
-                request.addOption("-f", "best[ext=mp4]/best[acodec!=none][vcodec!=none]/best");
+                request.addOption("-f", "best[ext=mp4]/best");
                 File cookies = youtubeCookiesFile();
                 if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
                 request.addOption("-g");
@@ -1604,38 +1605,38 @@ public class EmbeddedWebViewPlugin extends Plugin {
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             /* Android calls this on a WebView IO thread, never the UI thread,
-             * and everything below is CPU-only: no disk I/O, no
-             * SharedPreferences and no locks. The flags are volatile, so a
-             * settings change is picked up without stalling request handling. */
+             * and every request the app makes passes through here. Cheapest
+             * test first: with all shields off this returns before it parses a
+             * single URL, which is what keeps a shield-free WebView fast. */
             final boolean ads = adBlockEnabled;
             final boolean trackers = trackingProtectionEnabled;
+            final boolean proxied = doNotTrack || dohEnabled;
+            if (!ads && !trackers && !proxied) return null;
+
             final Uri uri = request.getUrl();
-            final String host = uri == null ? null : uri.getHost();
-            final String url = uri == null ? null : uri.toString();
+            if (uri == null) return null;
+            final String url = uri.toString();
+            final String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.US);
             final boolean mainFrame = request.isForMainFrame();
 
-            /* Pop-unders and full-page ad redirects: only the exact domain list
-             * may stop a main-frame navigation. URL patterns are applied to
-             * sub-resources only, because a normal page can carry /ads/ in its
-             * own path. */
-            if (ads && mainFrame && isAdHost(host)) {
+            /* Ad blocking is the first real check and answers immediately with
+             * an empty body, so a blocked ad never reaches the network or the
+             * parser. Only the host list may stop a main-frame navigation: a
+             * normal page can legitimately carry /ads/ in its own path. */
+            if (ads && (mainFrame ? isAdHost(host) : isBlockedRequest(host, url))) {
                 return blockedResponse();
             }
             if (!mainFrame) {
-                /* Sub-resources and sub-frames take the same path: an iframe
-                 * whose URL is on the blocklist is dropped exactly like an ad
-                 * script, so a nested ad frame never gets to load. */
-                if (ads && isBlockedRequest(host, url)) return blockedResponse();
                 /* Host and path are both checked: a tracker on a first-party
                  * host only shows up in the path. */
                 if (trackers && (isTracker(host) || isTrackerPath(url))) return blockedResponse();
                 detectMediaRequest(tabId, request);
             }
-            /* Ad blocking answered above; everything else can go through OkHttp
-             * so DNT and DoH also cover link taps and sub-resources. */
-            if (doNotTrack || dohEnabled) {
-                WebResourceResponse proxied = proxiedResponse(request);
-                if (proxied != null) return proxied;
+            /* Everything left can go through OkHttp so DNT and DoH also cover
+             * link taps and sub-resources. */
+            if (proxied) {
+                WebResourceResponse response = proxiedResponse(request);
+                if (response != null) return response;
             }
             return null;
         }
@@ -3190,8 +3191,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             toast("Only http(s) streams can be merged.");
             return;
         }
-        File dir = getContext().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-        if (dir == null) dir = new File(getContext().getFilesDir(), "Download");
+        File dir = MainActivity.downloadFolder(getContext());
         if (!dir.exists() && !dir.mkdirs()) {
             toast("Could not create the download folder.");
             return;
@@ -3367,8 +3367,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             probeYtdlpFormats(url, sourceTabId, title);
             return -1L;
         }
-        File dir = getContext().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-        if (dir == null) dir = new File(getContext().getFilesDir(), "Download");
+        File dir = MainActivity.downloadFolder(getContext());
         if (!dir.exists() && !dir.mkdirs()) {
             toast("Could not create the download folder.");
             return -1L;
@@ -3643,6 +3642,8 @@ public class EmbeddedWebViewPlugin extends Plugin {
             format.put("size", size);
             format.put("video", video);
             format.put("audio", audio);
+            format.put("vcodec", parts[4].trim());
+            format.put("acodec", parts[5].trim());
             formats.put(format);
         }
         return formats;
@@ -3761,8 +3762,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             startYtdlpDownload(url, sourceTabId, filename, null, null);
             return true;
         }
-        File dir = getContext().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-        if (dir == null) dir = new File(getContext().getFilesDir(), "Download");
+        File dir = MainActivity.downloadFolder(getContext());
         if (!dir.exists() && !dir.mkdirs()) {
             toast("Could not create the download folder.");
             return false;
@@ -4258,6 +4258,42 @@ public class EmbeddedWebViewPlugin extends Plugin {
         }
     }
 
+    /* Pasted into the settings text area: no clipboard read, no file picker and
+     * no file manager, which is the one path that works on every Android. */
+    @PluginMethod
+    public void saveCookies(PluginCall call) {
+        String text = call.getString("text", "");
+        if (text == null) text = "";
+        text = text.replace("\r\n", "\n").trim();
+        if (text.isEmpty()) {
+            call.reject("Paste the cookies.txt content first");
+            return;
+        }
+        if (!text.contains("youtube.com")) {
+            call.reject("That does not look like a cookies.txt file");
+            return;
+        }
+        int lines = 0;
+        for (String line : text.split("\n")) {
+            if (!line.startsWith("#") && line.split("\t").length >= 7) lines++;
+        }
+        if (lines == 0) {
+            call.reject("No cookie lines found. Export the file with 'Get cookies.txt LOCALLY'");
+            return;
+        }
+        try (OutputStream out = new FileOutputStream(new File(getContext().getFilesDir(), "youtube_cookies.txt"))) {
+            out.write((text + "\n").getBytes("UTF-8"));
+        } catch (Exception error) {
+            Log.e(TAG, "Could not save the cookies", error);
+            call.reject("Could not save the cookies");
+            return;
+        }
+        toast("Saved " + lines + " cookies");
+        JSObject result = new JSObject();
+        result.put("cookies", lines);
+        call.resolve(result);
+    }
+
     @PluginMethod
     public void exportCookiesToClipboard(PluginCall call) {
         File file = youtubeCookiesFile();
@@ -4526,8 +4562,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
     /** Asks the system file browser for the download folder. */
     @PluginMethod
     public void openDownloadFolder(PluginCall call) {
-        File dir = getContext().getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-        if (dir == null) dir = new File(getContext().getFilesDir(), "Download");
+        File dir = MainActivity.downloadFolder(getContext());
         boolean opened = false;
         try {
             Uri uri = FileProvider.getUriForFile(

@@ -19,6 +19,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -70,7 +71,10 @@ public class AdBlockManager {
 
     private final Context context;
     private final File hostsFile;
-    private final HashSet<String> blockedHosts = new HashSet<>();
+    /* Swapped wholesale, never mutated in place: the WebView IO thread reads it
+     * on every request without a lock, so a list update can never stall a page
+     * load halfway through 80k hosts. */
+    private volatile Set<String> blockedHosts = Collections.emptySet();
     private final List<String> enabledListUrls = new ArrayList<>();
     private final List<String> failedListUrls = new ArrayList<>();
     private boolean loaded = false;
@@ -89,36 +93,46 @@ public class AdBlockManager {
     public synchronized void loadListsFromDisk() {
         if (loaded) return;
         loaded = true;
+        HashSet<String> hosts = new HashSet<>();
+        String source = "cache";
         if (hostsFile.exists()) {
             try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(new FileInputStream(hostsFile), "UTF-8"))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
                     String host = normalize(line);
-                    if (host != null) blockedHosts.add(host);
+                    if (host != null) hosts.add(host);
                 }
             } catch (Exception ignored) {
             }
         }
-        if (blockedHosts.isEmpty()) loadBundledList();
+        if (hosts.isEmpty()) {
+            hosts = bundledList();
+            source = "assets/" + BUNDLED_LIST;
+        }
+        blockedHosts = hosts;
         Log.d("AdBlock", "Loaded " + blockedHosts.size() + " hosts");
+        Log.d("AdBlock", "Source: " + source);
     }
 
     /* The cached hosts file only exists after the first successful update, so
      * the bundled list is what makes blocking work offline on a fresh install. */
-    private void loadBundledList() {
+    private HashSet<String> bundledList() {
+        HashSet<String> hosts = new HashSet<>();
         try (BufferedReader reader = new BufferedReader(
             new InputStreamReader(context.getAssets().open(BUNDLED_LIST), "UTF-8"))) {
             String line;
             while ((line = reader.readLine()) != null) {
                 String host = normalize(line);
-                if (host != null) blockedHosts.add(host);
+                if (host != null) hosts.add(host);
             }
-        } catch (Exception ignored) {
+        } catch (Exception error) {
+            Log.e("AdBlock", "Could not read " + BUNDLED_LIST, error);
         }
+        return hosts;
     }
 
-    public synchronized int size() {
+    public int size() {
         return blockedHosts.size();
     }
 
@@ -132,8 +146,10 @@ public class AdBlockManager {
     }
 
     /** True for the host and any parent domain listed in a hosts file. */
-    public synchronized boolean isBlocked(String host) {
+    public boolean isBlocked(String host) {
         if (host == null) return false;
+        final Set<String> hosts = blockedHosts;
+        if (hosts.isEmpty()) return false;
         /* ads.doubleclick.net is blocked by an entry for doubleclick.net: walk
          * the labels from the left so every parent is tested. www. is dropped
          * first, because a list may carry the bare domain only. */
@@ -141,7 +157,7 @@ public class AdBlockManager {
         if (lower.startsWith("www.")) lower = lower.substring(4);
         int start = 0;
         while (start < lower.length()) {
-            if (blockedHosts.contains(lower.substring(start))) return true;
+            if (hosts.contains(lower.substring(start))) return true;
             int dot = lower.indexOf('.', start);
             if (dot < 0) break;
             start = dot + 1;
@@ -165,11 +181,10 @@ public class AdBlockManager {
             /* No list enabled: keep the list shipped in the APK rather than
              * downloading lists the user did not select. */
             synchronized (this) {
-                blockedHosts.clear();
                 enabledListUrls.clear();
                 failedListUrls.clear();
-                loadBundledList();
             }
+            blockedHosts = bundledList();
             /* No cache, so the next boot takes the bundled branch too. */
             hostsFile.delete();
             return size();
@@ -194,10 +209,7 @@ public class AdBlockManager {
             failedListUrls.addAll(failed);
         }
         if (fresh.isEmpty()) return size();
-        synchronized (this) {
-            blockedHosts.clear();
-            blockedHosts.addAll(fresh);
-        }
+        blockedHosts = fresh;
         save(fresh);
         return fresh.size();
     }

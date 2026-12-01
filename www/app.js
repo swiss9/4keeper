@@ -198,6 +198,8 @@ let clipboardCheckBusy = false;
 let pendingDownloadPrompt = null;
 /* yt-dlp page waiting for the user to pick a quality. */
 let pendingYtdlpFormats = null;
+let ytdlpFormatsTab = 'video';
+let ytdlpDownloadPending = false;
 let contextMenuTarget = null;
 let tabMedia = {};
 let tabDownloadIndex = {};
@@ -301,6 +303,7 @@ const dom = {
   ytdlpFormatsName: $('ytdlpFormatsName'),
   ytdlpFormatsCustomName: $('ytdlpFormatsCustomName'),
   ytdlpFormatsList: $('ytdlpFormatsList'),
+  ytdlpFormatsTabs: $('ytdlpFormatsTabs'),
   ytdlpFormatsCancel: $('ytdlpFormatsCancel'),
   dlMenuSheet: $('dlMenuSheet'),
   dlMenuBackdrop: $('dlMenuBackdrop'),
@@ -2746,7 +2749,8 @@ function openYtdlpFormats(data) {
   pendingYtdlpFormats = {
     url,
     title: String((data && data.title) || ''),
-    tabId: Number((data && data.tabId) || activeTabId)
+    tabId: Number((data && data.tabId) || activeTabId),
+    formats
   };
   if (dom.ytdlpFormatsName) {
     dom.ytdlpFormatsName.textContent = pendingYtdlpFormats.title || hostOf(url) || 'Video';
@@ -2757,14 +2761,9 @@ function openYtdlpFormats(data) {
     dom.ytdlpFormatsCustomName.value =
       pendingYtdlpFormats.title || hostOf(url) || '';
   }
-  if (dom.ytdlpFormatsList) {
-    dom.ytdlpFormatsList.textContent = '';
-    /* "Best" stays first: most people never want to think about codecs. */
-    const rows = [
-      { id: 'bestvideo+bestaudio/best', resolution: 'Best', ext: '', size: 0, video: true, audio: true }
-    ].concat(formats);
-    rows.forEach((format) => dom.ytdlpFormatsList.appendChild(ytdlpFormatRow(format)));
-  }
+  ytdlpFormatsTab = 'video';
+  updateYtdlpTabs();
+  renderYtdlpFormats();
   overlays.add('ytdlpFormats');
   if (dom.ytdlpFormatsSheet) {
     dom.ytdlpFormatsSheet.classList.add('open');
@@ -2772,6 +2771,47 @@ function openYtdlpFormats(data) {
   }
   if (dom.ytdlpFormatsBackdrop) dom.ytdlpFormatsBackdrop.classList.add('open');
   syncNativeVisibility();
+}
+
+function updateYtdlpTabs() {
+  if (!dom.ytdlpFormatsTabs) return;
+  dom.ytdlpFormatsTabs.querySelectorAll('[data-ytdlp-tab]').forEach((tab) => {
+    const active = tab.getAttribute('data-ytdlp-tab') === ytdlpFormatsTab;
+    tab.classList.toggle('is-active', active);
+    tab.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+}
+
+/* vcodec "none" is an audio-only track; anything else carries a picture.
+ * Native sends vcodec/acodec, with video/audio as the older fallback. */
+function ytdlpFormatsFor(kind) {
+  const formats = (pendingYtdlpFormats && pendingYtdlpFormats.formats) || [];
+  return formats.filter((format) => {
+    const hasVideo = format.vcodec != null
+      ? String(format.vcodec).toLowerCase() !== 'none'
+      : format.video === true;
+    return kind === 'audio' ? !hasVideo : hasVideo;
+  });
+}
+
+function renderYtdlpFormats() {
+  if (!dom.ytdlpFormatsList) return;
+  dom.ytdlpFormatsList.textContent = '';
+  const rows = [];
+  /* "Best" stays first on the video tab: most people never want to think
+   * about codecs. */
+  if (ytdlpFormatsTab === 'video') {
+    rows.push({ id: 'bestvideo+bestaudio/best', resolution: 'Best', ext: '', size: 0, video: true, audio: true });
+  }
+  rows.push(...ytdlpFormatsFor(ytdlpFormatsTab));
+  if (!rows.length) {
+    const empty = document.createElement('p');
+    empty.className = 'ytdlp-empty';
+    empty.textContent = 'No ' + ytdlpFormatsTab + ' formats on this page';
+    dom.ytdlpFormatsList.appendChild(empty);
+    return;
+  }
+  rows.forEach((format) => dom.ytdlpFormatsList.appendChild(ytdlpFormatRow(format)));
 }
 
 function ytdlpFormatRow(format) {
@@ -2800,22 +2840,28 @@ function ytdlpFormatRow(format) {
 
 function startYtdlpFormat(formatId) {
   const pending = pendingYtdlpFormats;
-  if (!pending) return;
-  const customName = dom.ytdlpFormatsCustomName
+  /* One tap, one job: the sheet is gone before the promise even starts, so a
+   * second tap or a late ytdlpFormatsFound cannot reopen it in a loop. */
+  if (!pending || ytdlpDownloadPending) return;
+  /* Read the name field first: closing the sheet clears the pending state. */
+  const filename = dom.ytdlpFormatsCustomName
     ? dom.ytdlpFormatsCustomName.value.trim()
     : '';
+  ytdlpDownloadPending = true;
   closeYtdlpFormats();
   callPlugin('startYtdlpDownload', {
     url: pending.url,
     formatId: String(formatId || ''),
     title: pending.title,
-    customName,
+    customName: filename,
     tabId: pending.tabId
   }).then(() => {
     toast('Downloading\u2026');
     if (dashboardActive) refreshDashboardDownloads();
     else fetchDownloads();
-  }).catch(() => toast('Could not start the download'));
+  }).catch(() => toast('Could not start the download')).finally(() => {
+    ytdlpDownloadPending = false;
+  });
 }
 
 function closeYtdlpFormats() {
@@ -4822,10 +4868,6 @@ function speedLimitLabel() {
   return kb >= 1024 ? (kb / 1024) + ' MB/s' : kb + ' KB/s';
 }
 
-function downloadFolderLabel() {
-  return settings.downloadLocation ? (settings.downloadLocationLabel || 'Custom folder') : 'App folder';
-}
-
 function maxParallelLabel() {
   return String(Number(settings.maxParallelDownloads) || 1);
 }
@@ -4908,7 +4950,6 @@ function renderSettingsRoot() {
       `) +
       `<div class="setting-note">Browser settings apply to the WebView. Downloads and the app theme live in Downloader settings.</div>`
     : settingSection('Downloads', `
-        ${settingRowButton('download', 'Download folder', 'Where saved files are kept', downloadFolderLabel(), 'downloadFolder')}
         ${settingRowButton('sliders', 'Speed limit', 'Cap download bandwidth', speedLimitLabel(), 'speedLimit')}
         ${settingRowButton('download', 'Max parallel downloads', 'Files downloading at once', maxParallelLabel(), 'maxParallel')}
         ${settingRowButton('sliders', 'Connections per file', 'More connections can download faster', connectionsLabel(), 'connectionsPerFile')}
@@ -4926,10 +4967,11 @@ function renderSettingsRoot() {
         ${settingRowAction('download', 'Check for Updates Now', 'Download the latest yt-dlp extractors', 'ytdlpUpdate')}
       `) +
       settingSection('YouTube Authentication', `
-        ${settingRowAction('upload', 'Import cookies.txt', 'Sign yt-dlp in as your YouTube account', 'importCookies')}
-        ${settingRowAction('file', 'Paste Cookies from Clipboard', 'Import cookies copied as raw text', 'cookiesFromClipboard')}
+        <div class="setting-note">Paste the contents of cookies.txt below to sign yt-dlp in as your YouTube account. Export it on a PC with the 'Get cookies.txt LOCALLY' extension, copy the whole file, then paste it here.</div>
+        <textarea id="cookiesText" class="text-input cookie-input" rows="5" autocomplete="off"
+          spellcheck="false" autocapitalize="off" placeholder="# Netscape HTTP Cookie File"></textarea>
+        ${settingRowAction('upload', 'Save Cookies', 'Write the pasted cookies to the yt-dlp cookie file', 'saveCookies')}
         ${settingRowAction('copy', 'Copy Cookies to Clipboard', 'Copy the saved cookies.txt back out as text', 'cookiesToClipboard')}
-        <div class="setting-note">Export cookies from your PC using 'Get cookies.txt LOCALLY' extension and import here to bypass YouTube's sign-in.</div>
       `) +
       settingSection('Background Playback', `
         ${settingRowAction('video', 'Disable Battery Optimization', 'Stop Doze from freezing audio when the screen is off', 'batteryOptimization')}
@@ -5053,29 +5095,25 @@ async function updateYtdlpCore(button) {
   }
 }
 
-/* The picker is the only way in: the WebView jar is a live session, not a file
- * yt-dlp can read. Cancelling it is not an error. */
-async function importCookies(button) {
-  if (button) button.setAttribute('aria-busy', 'true');
-  try {
-    await callPlugin('importCookies');
-    toast('cookies.txt imported');
-  } catch (error) {
-    const message = error && error.message ? String(error.message) : '';
-    if (message && !/No file selected/i.test(message)) toast(message.slice(0, 160));
-  } finally {
-    if (button && button.isConnected) button.removeAttribute('aria-busy');
+/* The textarea is the whole import path: the WebView jar is a live session and
+ * clipboard reads are restricted, so the raw cookies.txt text is the one thing
+ * that works everywhere. */
+async function saveCookies(button) {
+  const area = dom.settingsPage ? dom.settingsPage.querySelector('#cookiesText') : null;
+  const text = area ? area.value.trim() : '';
+  if (!text) {
+    toast('Paste the cookies.txt content first');
+    if (area) area.focus();
+    return;
   }
-}
-
-/* The same cookies as text, so no file manager is needed either way. */
-async function importCookiesFromClipboard(button) {
   if (button) button.setAttribute('aria-busy', 'true');
   try {
-    await callPlugin('importCookiesFromClipboard');
-    toast('Cookies pasted');
+    const result = await callPlugin('saveCookies', { text });
+    const count = Number(result && result.cookies) || 0;
+    toast(count > 0 ? 'Saved ' + count + ' cookies' : 'Cookies saved');
+    if (area) area.value = '';
   } catch (error) {
-    toast((error && error.message ? String(error.message) : 'Could not paste the cookies').slice(0, 160));
+    toast((error && error.message ? String(error.message) : 'Could not save the cookies').slice(0, 160));
   } finally {
     if (button && button.isConnected) button.removeAttribute('aria-busy');
   }
@@ -5144,14 +5182,9 @@ function settingsPageSite() {
     `<div class="setting-note">Content settings apply to every tab and reload open pages when changed.</div>`;
 }
 
-function downloadLocationLabel() {
-  if (settings.downloadLocation) return settings.downloadLocationLabel || 'Selected folder';
-  return 'App downloads folder';
-}
-
 function settingsPageDownloads() {
   return settingSection('Location', `
-      ${settingRowButton('download', 'Download location', 'Where downloaded files are saved', downloadLocationLabel(), 'downloadFolder')}
+      <div class="setting-note">Files are saved to Download/4Keeper on your phone.</div>
       ${settingRowToggle('askDownloadLocation', 'Ask where to save files', 'Choose a folder for every download')}
     `) +
     settingSection('Behavior', `
@@ -5163,7 +5196,7 @@ function settingsPageDownloads() {
     settingSection('Files', `
       ${settingRowAction('download', 'View downloads', 'Open the downloads list', 'openDownloads')}
     `) +
-    `<div class="setting-note">Choose any folder for saved files. 4Keeper keeps access to your selection through Android's document picker.</div>`;
+    `<div class="setting-note">Completed files open with the app that handles their type.</div>`;
 }
 
 function settingsPageData() {
@@ -5269,11 +5302,8 @@ function handleSettingsAction(action) {
     case 'ytdlpUpdate':
       updateYtdlpCore(dom.settingsPage.querySelector('[data-action="ytdlpUpdate"]'));
       break;
-    case 'importCookies':
-      importCookies(dom.settingsPage.querySelector('[data-action="importCookies"]'));
-      break;
-    case 'cookiesFromClipboard':
-      importCookiesFromClipboard(dom.settingsPage.querySelector('[data-action="cookiesFromClipboard"]'));
+    case 'saveCookies':
+      saveCookies(dom.settingsPage.querySelector('[data-action="saveCookies"]'));
       break;
     case 'cookiesToClipboard':
       exportCookiesToClipboard(dom.settingsPage.querySelector('[data-action="cookiesToClipboard"]'));
@@ -5418,29 +5448,6 @@ function handleSettingsAction(action) {
       break;
     case 'openBookmarks':
       openBookmarks();
-      break;
-    case 'downloadFolder':
-      openChoice('Download location', [
-        { value: 'app', label: 'App downloads folder', desc: 'Saved inside 4Keeper storage' },
-        { value: 'choose', label: 'Choose folder…', desc: settings.downloadLocation ? settings.downloadLocationLabel : 'Use the system folder picker' }
-      ], settings.downloadLocation ? 'choose' : 'app', (value) => {
-        if (value === 'app') {
-          updateSetting({ downloadLocation: '', downloadLocationLabel: '' }, { rerender: true, toastMessage: 'Downloads use the app folder' });
-          return;
-        }
-        callPlugin('chooseDownloadFolder')
-          .then((result) => {
-            if (!result || !result.uri) {
-              toast('No folder selected');
-              return;
-            }
-            updateSetting({
-              downloadLocation: result.uri,
-              downloadLocationLabel: result.label || 'Selected folder'
-            }, { rerender: true, toastMessage: 'Download folder updated' });
-          })
-          .catch(() => toast('Folder not changed'));
-      });
       break;
     case 'licenses':
       openLicenses();
@@ -5762,6 +5769,15 @@ function attachUiListeners() {
   if (dom.downloadPromptBackdrop) dom.downloadPromptBackdrop.addEventListener('click', closeDownloadPrompt);
   if (dom.ytdlpFormatsCancel) dom.ytdlpFormatsCancel.addEventListener('click', closeYtdlpFormats);
   if (dom.ytdlpFormatsBackdrop) dom.ytdlpFormatsBackdrop.addEventListener('click', closeYtdlpFormats);
+  if (dom.ytdlpFormatsTabs) {
+    dom.ytdlpFormatsTabs.addEventListener('click', (event) => {
+      const tab = event.target.closest('[data-ytdlp-tab]');
+      if (!tab) return;
+      ytdlpFormatsTab = tab.getAttribute('data-ytdlp-tab');
+      updateYtdlpTabs();
+      renderYtdlpFormats();
+    });
+  }
   if (dom.dlMenuBackdrop) dom.dlMenuBackdrop.addEventListener('click', closeDownloadMenu);
   if (dom.dlMenuList) {
     dom.dlMenuList.addEventListener('click', (event) => {

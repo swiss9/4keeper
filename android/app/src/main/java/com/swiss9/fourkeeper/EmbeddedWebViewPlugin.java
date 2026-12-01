@@ -3493,7 +3493,8 @@ public class EmbeddedWebViewPlugin extends Plugin {
         }
         /* No format chosen: the in-page picker is the only chooser now, so a
          * plain Download takes the best video+audio pair yt-dlp can merge. */
-        if (formatId == null) formatId = "bestvideo+bestaudio/best";
+        final String format = formatId == null || formatId.trim().isEmpty()
+            ? "bestvideo+bestaudio/best" : formatId;
         File dir = MainActivity.downloadFolder(getContext());
         if (!dir.exists() && !dir.mkdirs()) {
             toast("Could not create the download folder.");
@@ -3554,7 +3555,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             try {
                 ensureYtdlp();
                 YoutubeDLRequest request = new YoutubeDLRequest(url);
-                request.addOption("-f", ytdlpFormatSelector(formatId));
+                request.addOption("-f", ytdlpFormatSelector(format));
                 File cookies = youtubeCookiesFile();
                 if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
                 request.addOption("-o", new File(job, safeYtdlpName(customName) + ".%(ext)s").getAbsolutePath());

@@ -4967,17 +4967,11 @@ function renderSettingsRoot() {
         ${settingRowAction('download', 'Check for Updates Now', 'Download the latest yt-dlp extractors', 'ytdlpUpdate')}
       `) +
       settingSection('YouTube Authentication', `
-        <div class="cookie-guide">
-          <ol class="cookie-guide-steps">
-            <li>Install 'Get cookies.txt LOCALLY'.</li>
-            <li>Export YouTube cookies.</li>
-            <li>Copy the text.</li>
-          </ol>
-        </div>
+        ${settingRowAction('copy', 'Paste from Clipboard', 'Fill the box with the text copied on this device', 'pasteCookies')}
         <textarea id="cookie-paste-box" class="text-input cookie-input" rows="3" autocomplete="off"
           spellcheck="false" autocapitalize="off" placeholder="Paste the copied cookies here"></textarea>
+        <button class="cookie-help-link" type="button" data-action="cookieHelp">How do I get cookies?</button>
         ${settingRowAction('upload', 'Save Cookies', 'Write the pasted cookies to the yt-dlp cookie file', 'saveCookiesText')}
-        ${settingRowAction('lock', 'Extract from 4Keeper Login', 'Save the YouTube session this browser is already signed in with', 'extractCookies')}
         ${settingRowAction('copy', 'Copy Cookies to Clipboard', 'Copy the saved cookies.txt back out as text', 'cookiesToClipboard')}
       `) +
       settingSection('Background Playback', `
@@ -5125,19 +5119,37 @@ async function saveCookies(button) {
   }
 }
 
-/* Fallback when the browser is already signed in to YouTube: native reads the
- * WebView cookie jar and writes it out as a cookies.txt. */
-async function extractCookies(button) {
+/* The clipboard holds a cookies.txt the user copied in another app. Native
+ * reads it because a WebView clipboard read needs its own permission prompt. */
+async function pasteCookies(button) {
+  const area = dom.settingsPage ? dom.settingsPage.querySelector('#cookie-paste-box') : null;
+  if (!area) return;
   if (button) button.setAttribute('aria-busy', 'true');
   try {
-    const result = await callPlugin('extractCookies');
-    const count = Number(result && result.cookies) || 0;
-    toast(count > 0 ? 'Extracted ' + count + ' cookies' : 'Cookies extracted');
+    const result = await callPlugin('readClipboard');
+    const text = String((result && result.text) || '').trim();
+    if (!text) {
+      toast('Nothing to paste. Copy the cookies text first');
+      return;
+    }
+    area.value = text;
+    area.focus();
+    toast('Pasted. Tap Save Cookies');
   } catch (error) {
-    toast((error && error.message ? String(error.message) : 'Sign in to YouTube in 4Keeper first').slice(0, 160));
+    toast('Could not read the clipboard');
   } finally {
     if (button && button.isConnected) button.removeAttribute('aria-busy');
   }
+}
+
+function openCookieHelp() {
+  const modal = $('cookie-help-modal');
+  if (modal) modal.hidden = false;
+}
+
+function closeCookieHelp() {
+  const modal = $('cookie-help-modal');
+  if (modal) modal.hidden = true;
 }
 
 async function exportCookiesToClipboard(button) {
@@ -5326,8 +5338,11 @@ function handleSettingsAction(action) {
     case 'saveCookiesText':
       saveCookies(dom.settingsPage.querySelector('[data-action="saveCookiesText"]'));
       break;
-    case 'extractCookies':
-      extractCookies(dom.settingsPage.querySelector('[data-action="extractCookies"]'));
+    case 'pasteCookies':
+      pasteCookies(dom.settingsPage.querySelector('[data-action="pasteCookies"]'));
+      break;
+    case 'cookieHelp':
+      openCookieHelp();
       break;
     case 'cookiesToClipboard':
       exportCookiesToClipboard(dom.settingsPage.querySelector('[data-action="cookiesToClipboard"]'));
@@ -5761,6 +5776,14 @@ function attachUiListeners() {
     });
   }
   if (dom.quickAddClose) dom.quickAddClose.addEventListener('click', closeQuickAdd);
+  const cookieHelpClose = $('cookieHelpClose');
+  if (cookieHelpClose) cookieHelpClose.addEventListener('click', closeCookieHelp);
+  const cookieHelpModal = $('cookie-help-modal');
+  if (cookieHelpModal) {
+    cookieHelpModal.addEventListener('click', (event) => {
+      if (event.target === cookieHelpModal) closeCookieHelp();
+    });
+  }
   if (dom.quickAddDelete) dom.quickAddDelete.addEventListener('click', deleteShortcut);
   if (dom.shortcutsEditBtn) dom.shortcutsEditBtn.addEventListener('click', () => setShortcutsEditing(!shortcutsEditing));
   if (dom.quickAddBackdrop) dom.quickAddBackdrop.addEventListener('click', closeQuickAdd);
@@ -6520,6 +6543,12 @@ function attachNativeListeners() {
 /* ------------------------------------------------------------------- Back */
 
 function handleBack() {
+  /* The cookie tutorial sits above Settings, so Back closes it first. */
+  const cookieHelp = $('cookie-help-modal');
+  if (cookieHelp && !cookieHelp.hidden) {
+    closeCookieHelp();
+    return true;
+  }
   if (overlays.has('dialog')) {
     closeDialog();
     return true;

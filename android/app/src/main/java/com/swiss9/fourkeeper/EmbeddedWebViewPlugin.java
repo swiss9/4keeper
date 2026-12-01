@@ -126,6 +126,11 @@ public class EmbeddedWebViewPlugin extends Plugin {
     private static final String APP_DATA_PREFS = "4keeper_appdata";
     private static final String DESKTOP_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
+    /* Sent to yt-dlp for cookie-less YouTube extraction: android_vr answers
+     * without a session, but YouTube's edges 403 the extractor's own UA. */
+    private static final String MOBILE_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) "
+            + "Chrome/120.0.0.0 Mobile Safari/537.36";
 
     /* Per-process secret for the page bridge. Only scripts this plugin injects
      * know it, so a page's own JavaScript cannot drive downloads or playback
@@ -3640,6 +3645,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
     private void addYoutubeWorkarounds(YoutubeDLRequest request) {
         if (youtubeCookiesFile() == null) {
             request.addOption("--extractor-args", "youtube:player_client=android_vr");
+            request.addOption("--user-agent", MOBILE_USER_AGENT);
         }
         request.addOption("--no-check-certificate");
     }
@@ -4355,39 +4361,6 @@ public class EmbeddedWebViewPlugin extends Plugin {
         toast("Cookies saved");
         JSObject result = new JSObject();
         result.put("success", true);
-        call.resolve(result);
-    }
-
-    /* Fallback for someone already signed in to YouTube inside 4Keeper: the
-     * WebView jar holds the session as "name=value; ...", so it is rewritten as
-     * a Netscape file, the only format yt-dlp accepts. */
-    @PluginMethod
-    public void extractCookies(PluginCall call) {
-        String raw = CookieManager.getInstance().getCookie("https://youtube.com");
-        if (raw == null || raw.trim().isEmpty()) {
-            call.reject("Sign in to YouTube in 4Keeper first");
-            return;
-        }
-        StringBuilder file = new StringBuilder("# Netscape HTTP Cookie File\n");
-        int count = 0;
-        for (String pair : raw.split(";\\s*")) {
-            int eq = pair.indexOf('=');
-            if (eq <= 0) continue;
-            file.append(".youtube.com\tTRUE\t/\tTRUE\t0\t")
-                .append(pair.substring(0, eq).trim())
-                .append('\t')
-                .append(pair.substring(eq + 1))
-                .append('\n');
-            count++;
-        }
-        if (count == 0 || !writeCookiesFile(file.toString())) {
-            call.reject("Could not read the YouTube cookies");
-            return;
-        }
-        toast("Extracted " + count + " cookies");
-        JSObject result = new JSObject();
-        result.put("success", true);
-        result.put("cookies", count);
         call.resolve(result);
     }
 

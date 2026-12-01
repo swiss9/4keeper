@@ -2624,7 +2624,7 @@ label.setting-row:active,
 textarea.cookie-input {
   box-sizing: border-box;
   height: auto;
-  min-height: 108px;
+  min-height: 84px;
   width: calc(100% - 36px);
   margin: 10px 18px;
   padding: 10px 12px;
@@ -3183,6 +3183,13 @@ hr.sep {
 
 .download-item {
   cursor: default;
+}
+
+/* A finished download opens on a tap anywhere on the row, and only a finished
+ * one is tappable: a running row still belongs to its own buttons. */
+.download-item.is-clickable,
+.dl-row[data-dashboard-open] {
+  cursor: pointer;
 }
 
 /* --------------------------------------------------- App-level utilities */
@@ -4554,4 +4561,165 @@ html.page-behind .browser {
     opacity: 1;
     transform: none;
   }
+}
+
+/* ----------------------------------------------------------- Onboarding */
+
+/* First launch only. Blurred backdrop, one card, one action: the Android
+ * permission dialogs start from the Continue tap and never before it. */
+.onboarding {
+  position: fixed;
+  inset: 0;
+  z-index: 130;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 22px;
+  background: rgba(9, 9, 11, 0.74);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.26s ease;
+}
+
+.onboarding.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+[data-theme="light"] .onboarding {
+  background: rgba(238, 238, 243, 0.72);
+}
+
+.onboarding-card {
+  width: 100%;
+  max-width: 360px;
+  box-sizing: border-box;
+  padding: 26px 22px 20px;
+  border: 1px solid var(--card-premium-border);
+  border-radius: 24px;
+  background: var(--sheet-premium);
+  box-shadow: var(--shadow-pop);
+  text-align: center;
+}
+
+.onboarding-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 54px;
+  height: 54px;
+  margin-bottom: 14px;
+  border-radius: 16px;
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+.onboarding-icon .icon {
+  width: 26px;
+  height: 26px;
+  stroke-width: 2;
+}
+
+.onboarding-title {
+  margin: 0 0 8px;
+  font-size: 21px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.onboarding-text {
+  margin: 0 0 16px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+
+.onboarding-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 20px;
+  text-align: left;
+}
+
+.onboarding-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px;
+  border: 1px solid var(--card-premium-border);
+  border-radius: var(--radius-m);
+  background: var(--field-premium);
+}
+
+.onboarding-row-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.onboarding-row-text {
+  min-width: 0;
+}
+
+.onboarding-row-title {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.onboarding-row-sub {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.onboarding-btn {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  border: 0;
+  border-radius: var(--radius-m);
+  background: var(--btn-premium);
+  color: var(--btn-premium-fg);
+  font: 700 15px var(--font);
+  cursor: pointer;
+}
+
+.onboarding-btn:active {
+  transform: scale(0.99);
+}
+
+/* ------------------------------------------------------- Cookie guide */
+
+.cookie-guide {
+  margin: 10px 18px 2px;
+  padding: 12px 14px;
+  border: 1px solid var(--card-premium-border);
+  border-radius: var(--radius-m);
+  background: var(--field-premium);
+}
+
+.cookie-guide-steps {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-2);
+}
+
+.cookie-guide-steps li::marker {
+  color: var(--muted);
 }

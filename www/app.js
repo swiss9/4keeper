@@ -2358,7 +2358,7 @@ function dashboardRowMarkup(item) {
   const paused = isPaused(item);
   const id = escapeHtml(item.id);
   return `
-    <div class="dl-row" id="dl-row-${id}" data-download-id="${id}" data-dl-group="${group}" data-dl-paused="${paused ? '1' : '0'}">
+    <div class="dl-row" id="dl-row-${id}" data-download-id="${id}" data-dl-group="${group}" data-dl-paused="${paused ? '1' : '0'}"${canOpen ? ` data-dashboard-open="${id}"` : ''}>
       <span class="dl-row-icon" aria-hidden="true">${svgIcon(DASHBOARD_CATEGORY_ICONS[category] || 'file', 'icon icon-sm')}</span>
       <div class="dl-row-main">
         <div class="dl-row-name" title="${escapeHtml(item.filename || 'Download')}">${escapeHtml(item.filename || 'Download')}</div>
@@ -2386,7 +2386,7 @@ function dashboardRowMarkup(item) {
             ? paused
               ? `<button class="dl-row-btn" type="button" data-dashboard-resume="${id}" aria-label="Resume download">${svgIcon('play', 'icon icon-xs')}</button>`
               : `<button class="dl-row-btn" type="button" data-dashboard-pause="${id}" aria-label="Pause download">${svgIcon('pause', 'icon icon-xs')}</button>`
-            : `<button class="dl-row-btn" type="button" data-dashboard-open="${id}" aria-label="Open download"${canOpen ? '' : ' disabled'}>${svgIcon('external', 'icon icon-xs')}</button>`
+            : ''
         }
         <button class="dl-row-btn" type="button" data-dashboard-menu="${id}" aria-label="More actions" aria-haspopup="dialog">${svgIcon('more', 'icon icon-xs')}</button>
         ${
@@ -4462,16 +4462,13 @@ function renderDownloads() {
         const missing = item.exists === false;
         const done = status === 'successful' || status === 'completed';
         return `
-        <div class="list-item download-item">
-          <span class="favicon">${isImageDownload(item) ? svgIcon('external', 'icon icon-sm') : svgIcon('download', 'icon icon-sm')}</span>
+        <div class="list-item download-item${done && !failed && !missing ? ' is-clickable' : ''}"${done && !failed && !missing ? ` data-download-open="${escapeHtml(item.id)}"` : ''}>
+          <span class="favicon">${svgIcon('download', 'icon icon-sm')}</span>
           <div class="list-text">
             <div class="list-title">${escapeHtml(item.filename || 'Download')}</div>
             <div class="list-subtitle" data-download-status="${escapeHtml(item.id)}">${escapeHtml(downloadStatus(item))}${item.mime ? ' · ' + escapeHtml(String(item.mime).split('/').pop()) : ''}</div>
           </div>
           <div class="list-actions">
-            <button class="icon-btn icon-btn-sm" type="button" data-download-open="${escapeHtml(item.id)}" aria-label="Open download"${!done || failed || missing ? ' disabled' : ''}>
-              ${svgIcon('external', 'icon icon-xs')}
-            </button>
             <button class="icon-btn icon-btn-sm" type="button" data-download-remove="${escapeHtml(item.id)}" aria-label="Remove download">
               ${svgIcon('trash', 'icon icon-xs')}
             </button>
@@ -4967,9 +4964,16 @@ function renderSettingsRoot() {
         ${settingRowAction('download', 'Check for Updates Now', 'Download the latest yt-dlp extractors', 'ytdlpUpdate')}
       `) +
       settingSection('YouTube Authentication', `
-        <div class="setting-note">Paste the contents of cookies.txt below to sign yt-dlp in as your YouTube account. Export it on a PC with the 'Get cookies.txt LOCALLY' extension, copy the whole file, then paste it here.</div>
-        <textarea id="cookiesText" class="text-input cookie-input" rows="5" autocomplete="off"
-          spellcheck="false" autocapitalize="off" placeholder="# Netscape HTTP Cookie File"></textarea>
+        <div class="cookie-guide">
+          <ol class="cookie-guide-steps">
+            <li>Install Kiwi Browser.</li>
+            <li>Install 'Get cookies.txt LOCALLY'.</li>
+            <li>Export YouTube cookies.</li>
+            <li>Copy the text.</li>
+          </ol>
+        </div>
+        <textarea id="cookie-paste-box" class="text-input cookie-input" rows="3" autocomplete="off"
+          spellcheck="false" autocapitalize="off" placeholder="Paste the copied cookies here"></textarea>
         ${settingRowAction('upload', 'Save Cookies', 'Write the pasted cookies to the yt-dlp cookie file', 'saveCookies')}
         ${settingRowAction('copy', 'Copy Cookies to Clipboard', 'Copy the saved cookies.txt back out as text', 'cookiesToClipboard')}
       `) +
@@ -5099,7 +5103,7 @@ async function updateYtdlpCore(button) {
  * clipboard reads are restricted, so the raw cookies.txt text is the one thing
  * that works everywhere. */
 async function saveCookies(button) {
-  const area = dom.settingsPage ? dom.settingsPage.querySelector('#cookiesText') : null;
+  const area = dom.settingsPage ? dom.settingsPage.querySelector('#cookie-paste-box') : null;
   const text = area ? area.value.trim() : '';
   if (!text) {
     toast('Paste the cookies.txt content first');
@@ -5662,9 +5666,11 @@ function attachUiListeners() {
   }
   if (dom.dashboardQueue) {
     dom.dashboardQueue.addEventListener('click', (event) => {
-      const openButton = event.target.closest('[data-dashboard-open]');
-      if (openButton) {
-        openDownloadFile(Number(openButton.getAttribute('data-dashboard-open')));
+      /* A finished row opens its file on a tap anywhere on the row; the
+       * buttons inside it keep their own action. */
+      const openRow = event.target.closest('[data-dashboard-open]');
+      if (openRow && !event.target.closest('button')) {
+        openDownloadFile(Number(openRow.getAttribute('data-dashboard-open')));
         return;
       }
       const pauseButton = event.target.closest('[data-dashboard-pause]');
@@ -6081,9 +6087,9 @@ function attachUiListeners() {
       renderDownloads();
       return;
     }
-    const openButton = event.target.closest('[data-download-open]');
-    if (openButton) {
-      openDownloadFile(Number(openButton.getAttribute('data-download-open')));
+    const openRow = event.target.closest('[data-download-open]');
+    if (openRow && !event.target.closest('button')) {
+      openDownloadFile(Number(openRow.getAttribute('data-download-open')));
       return;
     }
     const removeButton = event.target.closest('[data-download-remove]');
@@ -6673,8 +6679,6 @@ async function boot() {
   nativeVisibleState = false;
   setNativeVisible(false);
   await pushNativeSettings(false);
-  /* Android 13+ asks once; the answer only gates notifications. */
-  callPlugin('requestNotificationPermission').catch(() => {});
   loadAppInfo();
 
   try {
@@ -6733,18 +6737,55 @@ async function boot() {
 
   window.addEventListener('pagehide', saveSession);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) {
-      lastBoundsKey = '';
-      uiOverlayState = null;
-      nativeVisibleState = null;
-      pageBehindState = false;
-      syncNativeVisibility();
-      window.setTimeout(() => {
-        if (overlays.size === 0 && !dashboardActive) mountBrowser();
-      }, 160);
-      window.setTimeout(checkClipboardForLink, 300);
-    }
+    if (document.hidden) return;
+    lastBoundsKey = '';
+    uiOverlayState = null;
+    nativeVisibleState = null;
+    pageBehindState = false;
+    syncNativeVisibility();
+    window.setTimeout(() => {
+      if (overlays.size === 0 && !dashboardActive) mountBrowser();
+    }, 160);
+    window.setTimeout(checkClipboardForLink, 300);
   });
+
+  attachOnboarding();
+  /* After the dashboard's first frame, so the overlay never flashes over a
+   * blank shell. */
+  window.setTimeout(maybeShowOnboarding, 350);
+}
+
+/* --------------------------------------------------------------- Onboarding */
+
+/* First launch only, and the only place Android permissions are asked for:
+ * nothing on launch touches notifications or storage any more. */
+function maybeShowOnboarding() {
+  const screen = $('onboardingScreen');
+  if (!screen) return;
+  if (localStorage.getItem('4k.onboarded') === '1') return;
+  screen.classList.add('open');
+  screen.setAttribute('aria-hidden', 'false');
+}
+
+async function finishOnboarding() {
+  const screen = $('onboardingScreen');
+  localStorage.setItem('4k.onboarded', '1');
+  if (screen) {
+    screen.classList.remove('open');
+    screen.setAttribute('aria-hidden', 'true');
+  }
+  try {
+    /* The notification dialog opens over the app, so the overlay closes first. */
+    await callPlugin('requestStartupPermissions');
+  } catch (error) {
+    /* The app's own Download folder still works without the storage grant. */
+  }
+}
+
+function attachOnboarding() {
+  const button = $('onboardingContinue');
+  if (!button) return;
+  button.addEventListener('click', finishOnboarding);
 }
 
 bootPromise = boot();

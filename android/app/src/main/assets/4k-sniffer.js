@@ -39,7 +39,7 @@
       + 'overflow:auto;-webkit-overflow-scrolling:touch;box-sizing:border-box;'
       + 'background:rgba(28,28,30,.78);-webkit-backdrop-filter:blur(30px) saturate(180%);'
       + 'backdrop-filter:blur(30px) saturate(180%);border:1px solid rgba(255,255,255,.12);'
-      + 'border-radius:28px;padding:8px 12px 14px;color:#fafafa;'
+      + 'border-radius:24px;padding:8px 12px 14px;color:#fafafa;'
       + 'transform:translateY(140%);transition:transform .34s cubic-bezier(.32,.72,0,1);'
       + 'z-index:2147483647;font-family:system-ui,-apple-system,sans-serif;'
       + 'box-shadow:0 24px 70px rgba(0,0,0,.6)';
@@ -61,8 +61,37 @@
     head.appendChild(close);
 
     var list = d.createElement('div');
+
+    /* One sheet, two tabs: streams found on the page and the yt-dlp extractor.
+     * A single sheet keeps the header, grabber and blur identical everywhere. */
+    var tabsBar = d.createElement('div');
+    tabsBar.setAttribute('role', 'tablist');
+    tabsBar.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:4px;'
+      + 'background:rgba(120,120,128,.24);border-radius:12px;padding:3px;margin:0 0 4px';
+    var tabButtons = {};
+    var mode = 'direct';
+    var userPickedTab = false;
+    var preset = 'best';
+
+    function tabButton(key, label) {
+      var button = d.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.setAttribute('role', 'tab');
+      button.onclick = function () {
+        mode = key;
+        userPickedTab = true;
+        render();
+      };
+      tabButtons[key] = button;
+      tabsBar.appendChild(button);
+    }
+    tabButton('direct', 'Direct Media');
+    tabButton('ytdlp', 'yt-dlp');
+
     sheet.appendChild(grabber);
     sheet.appendChild(head);
+    sheet.appendChild(tabsBar);
     sheet.appendChild(list);
     root.appendChild(fab);
     root.appendChild(scrim);
@@ -238,7 +267,8 @@
           window.FourKeeperHost.playYtdlp(item.url, tk);
         }));
         actions.appendChild(bigButton('Download', true, function () {
-          window.FourKeeperHost.downloadYtdlp(item.url, tk, pageTitle());
+          if (isPage) window.FourKeeperHost.downloadYtdlpAt(item.url, tk, pageTitle(), preset);
+          else window.FourKeeperHost.downloadYtdlp(item.url, tk, pageTitle());
         }));
       } else {
         actions.appendChild(bigButton('Play', false, function () {
@@ -252,15 +282,68 @@
 
       card.appendChild(top);
       card.appendChild(actions);
+      if (isPage) card.appendChild(qualityPicker());
       return card;
     }
 
-    function sectionTitle(text) {
-      var h = d.createElement('div');
-      h.textContent = text;
-      h.style.cssText = 'padding:14px 2px 4px;font:700 11px/1.2 system-ui,sans-serif;'
-        + 'letter-spacing:.06em;text-transform:uppercase;color:rgba(255,255,255,.55)';
-      return h;
+    /* Quality presets for the extractor tab: yt-dlp resolves and merges them
+     * itself, so no probe round trip is needed before the download starts. */
+    var PRESETS = [['best', 'Best'], ['1080', '1080p'], ['audio', 'Audio']];
+
+    function qualityPicker() {
+      var wrap = d.createElement('div');
+      wrap.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:8px';
+      var buttons = [];
+      function paint() {
+        for (var i = 0; i < buttons.length; i++) {
+          var on = buttons[i].getAttribute('data-q') === preset;
+          buttons[i].style.cssText = 'height:36px;border-radius:11px;cursor:pointer;'
+            + 'font:600 13px system-ui,-apple-system,sans-serif;'
+            + (on
+              ? 'border:0;background:rgba(255,255,255,.92);color:#09090b'
+              : 'border:1px solid rgba(255,255,255,.16);background:transparent;color:#fafafa');
+        }
+      }
+      for (var i = 0; i < PRESETS.length; i++) {
+        (function (key, label) {
+          var button = d.createElement('button');
+          button.type = 'button';
+          button.textContent = label;
+          button.setAttribute('data-q', key);
+          button.onclick = function (event) {
+            event.stopPropagation();
+            preset = key;
+            paint();
+          };
+          buttons.push(button);
+          wrap.appendChild(button);
+        })(PRESETS[i][0], PRESETS[i][1]);
+      }
+      paint();
+      return wrap;
+    }
+
+    function paintTabs(page) {
+      for (var key in tabButtons) {
+        var button = tabButtons[key];
+        var active = key === mode;
+        button.style.cssText = 'height:34px;border:0;border-radius:9px;cursor:pointer;'
+          + 'background:transparent;color:rgba(255,255,255,.62);'
+          + 'font:600 13px system-ui,-apple-system,sans-serif;'
+          + (active ? 'background:rgba(255,255,255,.92);color:#09090b' : '');
+        button.setAttribute('aria-selected', active ? 'true' : 'false');
+      }
+      tabButtons.direct.textContent = 'Direct Media' + (items.length ? ' ' + items.length : '');
+      tabButtons.ytdlp.style.display = page ? '' : 'none';
+      tabsBar.style.gridTemplateColumns = page ? '1fr 1fr' : '1fr';
+    }
+
+    function emptyLine(text) {
+      var node = d.createElement('div');
+      node.textContent = text;
+      node.style.cssText = 'padding:14px 2px 16px;font:400 13px system-ui,sans-serif;'
+        + 'color:rgba(255,255,255,.5)';
+      return node;
     }
 
     function render() {
@@ -273,21 +356,22 @@
         closeSheet();
         return;
       }
-      list.appendChild(sectionTitle('Media on this page'));
-      if (items.length) {
+      /* Until the user picks a tab, show whichever one has content. */
+      if (!userPickedTab) mode = items.length ? 'direct' : (page ? 'ytdlp' : 'direct');
+      paintTabs(page);
+
+      if (mode === 'ytdlp') {
+        if (!page) {
+          list.appendChild(emptyLine('yt-dlp is not available for this page.'));
+        } else {
+          /* The page is never one of its own preview players: only the URL is
+           * handed to the extractor, which lists the real qualities. */
+          list.appendChild(row({ url: location.href, kind: 'page' }));
+        }
+      } else if (items.length) {
         for (var i = 0; i < items.length; i++) list.appendChild(row(items[i]));
       } else {
-        var empty = d.createElement('div');
-        empty.textContent = 'No direct stream found yet.';
-        empty.style.cssText = 'padding:6px 2px 10px;font:400 13px system-ui,sans-serif;'
-          + 'color:rgba(255,255,255,.5)';
-        list.appendChild(empty);
-      }
-      /* A YouTube feed or search page is never one video, so the extractor row
-       * is the only thing that page does not get. */
-      if (page) {
-        list.appendChild(sectionTitle('Extract with yt-dlp'));
-        list.appendChild(row({ url: location.href, kind: 'page' }));
+        list.appendChild(emptyLine('No direct stream found yet.'));
       }
       badge.textContent = String(items.length + (page ? 1 : 0));
       fab.style.display = 'flex';

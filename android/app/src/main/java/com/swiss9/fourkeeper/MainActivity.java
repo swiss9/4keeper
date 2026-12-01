@@ -2,15 +2,11 @@ package com.swiss9.fourkeeper;
 
 import android.Manifest;
 import android.content.Context;
-import android.content.Intent;
-import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
-import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
-import android.provider.Settings;
 import android.util.Log;
 
 import androidx.activity.EdgeToEdge;
@@ -26,7 +22,6 @@ public class MainActivity extends BridgeActivity {
 
     private static final String TAG = "4Keeper";
     private static final String PUBLIC_FOLDER = "4Keeper";
-    private static final String STORAGE_PREFS = "4keeper_storage";
 
     /**
      * Where every download goes: the public Download/4Keeper when Android lets
@@ -87,29 +82,5 @@ public class MainActivity extends BridgeActivity {
             getWindow().setNavigationBarContrastEnforced(false);
         }
         Log.d(TAG, "Download folder: " + downloadFolder(this).getAbsolutePath());
-        requestStorageAccessOnce();
-    }
-
-    /* Asks one time only: no download ever waits for this, the app folder is
-     * used until the grant arrives. */
-    private void requestStorageAccessOnce() {
-        SharedPreferences prefs = getSharedPreferences(STORAGE_PREFS, MODE_PRIVATE);
-        if (prefs.getBoolean("asked", false)) return;
-        if (canWritePublic(this)) return;
-        prefs.edit().putBoolean("asked", true).apply();
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                startActivity(new Intent(
-                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                    Uri.parse("package:" + getPackageName())
-                ));
-            } else if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
-                requestPermissions(
-                    new String[] { Manifest.permission.WRITE_EXTERNAL_STORAGE }, 4100);
-            }
-        } catch (Exception error) {
-            /* A device without that settings screen keeps the app folder. */
-            Log.w(TAG, "Could not ask for storage access", error);
-        }
     }
 }

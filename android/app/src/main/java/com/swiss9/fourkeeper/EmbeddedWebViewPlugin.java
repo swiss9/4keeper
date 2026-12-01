@@ -1017,6 +1017,20 @@ public class EmbeddedWebViewPlugin extends Plugin {
             activity.runOnUiThread(() -> startYtdlpDownload(target, tabId, title, null, null));
         }
 
+        /* Quality presets from the unified page sheet: yt-dlp merges the matching
+         * streams itself, so no format probe round trip is needed first. */
+        @JavascriptInterface
+        public void downloadYtdlpAt(String url, String token, String titleText, String quality) {
+            if (!secretToken.equals(token)) return;
+            if (url == null || url.isEmpty()) return;
+            Activity activity = getActivity();
+            if (activity == null) return;
+            final String target = url;
+            final String title = titleText == null ? "" : titleText.trim();
+            final String format = ytdlpQualitySelector(quality);
+            activity.runOnUiThread(() -> startYtdlpDownload(target, tabId, title, format, null));
+        }
+
         @JavascriptInterface
         public void playMedia(String url, String kind, String token) {
             if (!secretToken.equals(token)) return;
@@ -1100,9 +1114,10 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 YoutubeDLRequest request = new YoutubeDLRequest(page);
                 request.addOption("--no-playlist");
                 addYoutubeWorkarounds(request);
-                /* mp4 first: ExoPlayer opens it on every device, while a vp9 or
-                 * av01 stream from /best fails with "cannot be played". */
-                request.addOption("-f", "best[ext=mp4]/best");
+                /* Strictly mp4: ExoPlayer opens it on every device, while a vp9
+                 * or av01 stream from a plain /best fails with "cannot be
+                 * played". Non-mp4 has no fallback; Download handles those. */
+                request.addOption("-f", "best[ext=mp4][vcodec!=none][acodec!=none]/best[ext=mp4]");
                 File cookies = youtubeCookiesFile();
                 if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
                 request.addOption("-g");
@@ -1112,7 +1127,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 Log.e(TAG, "yt-dlp play failed: " + page, error);
             }
             if (stream == null) {
-                toast("No playable stream on this page.");
+                toast("No MP4 stream. Try downloading instead.");
                 return;
             }
             openPlayer(stream, "video");
@@ -1604,20 +1619,25 @@ public class EmbeddedWebViewPlugin extends Plugin {
 
         @Override
         public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-            /* Android calls this on a WebView IO thread, never the UI thread,
-             * and every request the app makes passes through here. Cheapest
-             * test first: with all shields off this returns before it parses a
-             * single URL, which is what keeps a shield-free WebView fast. */
+            /* Android calls this on a WebView IO thread, never the UI thread, and
+             * every request the app makes passes through here. Proxying through
+             * OkHttp costs a fresh TLS handshake per connection and bypasses the
+             * WebView's connection pool, HTTP/2 and disk cache; doing that for
+             * every sub-resource is what made pages take 4-8 seconds. Only
+             * requests that genuinely need OkHttp are proxied: DoH (the system
+             * resolver cannot use it) and the main document when the DoNotTrack
+             * header has to ride along. Everything else stays native after one
+             * in-memory host lookup. */
             final boolean ads = adBlockEnabled;
             final boolean trackers = trackingProtectionEnabled;
-            final boolean proxied = doNotTrack || dohEnabled;
-            if (!ads && !trackers && !proxied) return null;
+            final boolean mainFrame = request.isForMainFrame();
+            final boolean documentHeader = doNotTrack && mainFrame;
+            if (!ads && !trackers && !dohEnabled && !documentHeader) return null;
 
             final Uri uri = request.getUrl();
             if (uri == null) return null;
             final String url = uri.toString();
             final String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.US);
-            final boolean mainFrame = request.isForMainFrame();
 
             /* Ad blocking is the first real check and answers immediately with
              * an empty body, so a blocked ad never reaches the network or the
@@ -1632,9 +1652,8 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 if (trackers && (isTracker(host) || isTrackerPath(url))) return blockedResponse();
                 detectMediaRequest(tabId, request);
             }
-            /* Everything left can go through OkHttp so DNT and DoH also cover
-             * link taps and sub-resources. */
-            if (proxied) {
+            /* Only DoH and the DoNotTrack main document reach the proxy. */
+            if (dohEnabled || documentHeader) {
                 WebResourceResponse response = proxiedResponse(request);
                 if (response != null) return response;
             }
@@ -2990,8 +3009,12 @@ public class EmbeddedWebViewPlugin extends Plugin {
             }
             Intent intent = new Intent(Intent.ACTION_VIEW);
             intent.setDataAndType(uri, mime);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            getContext().startActivity(intent);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            /* The user picks the app: a downloaded video often has more than one
+             * player installed and Android's default is rarely the wanted one. */
+            Intent chooser = Intent.createChooser(intent, "Open with");
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            getContext().startActivity(chooser);
             return true;
         } catch (Exception error) {
             return false;
@@ -3376,8 +3399,11 @@ public class EmbeddedWebViewPlugin extends Plugin {
         if (host == null || host.isEmpty()) host = "Video";
         if (host.startsWith("www.")) host = host.substring(4);
         /* The page title is what the user recognises in the list; the host is
-         * only the fallback when the page had none. */
-        final String label = title == null || title.isEmpty() ? host + " video" : title;
+         * only the fallback when the page had none. A name typed in the picker
+         * wins, so the record shows the same name the run writes to disk. */
+        final String label = customName != null && !customName.trim().isEmpty()
+            ? safeYtdlpName(customName)
+            : (title == null || title.isEmpty() ? host + " video" : title);
         final File folder = dir;
         final long id = System.currentTimeMillis() * 1000L + (long) (Math.random() * 1000);
         /* yt-dlp names the file after the video title, which is only known once
@@ -3516,6 +3542,14 @@ public class EmbeddedWebViewPlugin extends Plugin {
         if (formatId.indexOf('+') >= 0 || formatId.indexOf('/') >= 0) return formatId;
         if (YTDLP_AUDIO_ONLY.contains(formatId)) return formatId;
         return formatId + "+bestaudio/" + formatId;
+    }
+
+    /* Presets from the page sheet. Each carries a '+' or '/', so
+     * ytdlpFormatSelector() hands it to yt-dlp unchanged. */
+    private static String ytdlpQualitySelector(String quality) {
+        if ("1080".equals(quality)) return "bestvideo[height<=1080]+bestaudio/best[height<=1080]";
+        if ("audio".equals(quality)) return "bestaudio/best";
+        return "bestvideo+bestaudio/best";
     }
 
     /* The name the sheet asked for, with the characters no filesystem accepts
@@ -4584,6 +4618,43 @@ public class EmbeddedWebViewPlugin extends Plugin {
         result.put("opened", opened);
         result.put("path", dir.getAbsolutePath());
         call.resolve(result);
+    }
+
+    /** Onboarding only: the storage and notification grants are asked after the
+     * user taps Continue, never on launch. Resolves immediately; Android shows
+     * its own dialogs and the app works without either grant. */
+    @PluginMethod
+    public void requestStartupPermissions(PluginCall call) {
+        final Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("The app is not in the foreground.");
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33
+            && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED) {
+            activity.requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, 4110);
+        }
+        /* The storage screen is a full activity; opening it in the same frame as
+         * the notification dialog made Android drop the dialog. */
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    if (!Environment.isExternalStorageManager()) {
+                        activity.startActivity(new Intent(
+                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                            Uri.parse("package:" + activity.getPackageName())
+                        ));
+                    }
+                } else if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+                    activity.requestPermissions(
+                        new String[] { Manifest.permission.WRITE_EXTERNAL_STORAGE }, 4100);
+                }
+            } catch (Exception error) {
+                Log.w(TAG, "Could not ask for storage access", error);
+            }
+        }, 900);
+        call.resolve();
     }
 
     /** Android 13+ needs a runtime grant before the app may show notifications. */

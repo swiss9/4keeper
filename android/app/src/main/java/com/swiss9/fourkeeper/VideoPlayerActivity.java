@@ -17,6 +17,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.util.Rational;
+import android.util.Log;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -52,6 +53,7 @@ public class VideoPlayerActivity extends Activity {
     public static final String EXTRA_KIND = "kind";
 
     private static final int AUTO_HIDE_MS = 3500;
+    private static final String TAG = "VideoPlayer";
 
     private ExoPlayer player;
     private PlayerView playerView;
@@ -104,7 +106,16 @@ public class VideoPlayerActivity extends Activity {
         @Override
         public void onServiceConnected(ComponentName name, IBinder binder) {
             bound = true;
-            attach(((MediaPlaybackService.LocalBinder) binder).getService().getPlayer());
+            /* The player is built by the service on first use: an init failure
+             * here is the exact error the player screen must show. */
+            try {
+                attach(((MediaPlaybackService.LocalBinder) binder).getService().getPlayer());
+            } catch (Exception error) {
+                Log.e(TAG, "ExoPlayer init failed", error);
+                Toast.makeText(VideoPlayerActivity.this,
+                    "Player init failed: " + error, Toast.LENGTH_LONG).show();
+                showError();
+            }
         }
 
         @Override
@@ -157,11 +168,14 @@ public class VideoPlayerActivity extends Activity {
 
         /* The player belongs to the service, so the service is what keeps the
          * audio alive; this activity only attaches to it. */
-        MediaPlaybackService.start(this);
         try {
+            MediaPlaybackService.start(this);
             bindService(new Intent(this, MediaPlaybackService.class), connection,
                 Context.BIND_AUTO_CREATE);
-        } catch (Exception ignored) {
+        } catch (Exception error) {
+            /* A background-start restriction lands here, not in the player. */
+            Log.e(TAG, "Could not start the media service", error);
+            Toast.makeText(this, "Media service failed: " + error, Toast.LENGTH_LONG).show();
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

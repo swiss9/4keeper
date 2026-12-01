@@ -10,8 +10,11 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.os.Binder;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.util.Log;
+import android.widget.Toast;
 
 import androidx.core.app.NotificationCompat;
 import androidx.media.app.NotificationCompat.MediaStyle;
@@ -206,7 +209,12 @@ public class MediaPlaybackService extends Service {
                 startForeground(NOTIFICATION_ID, notification);
             }
         } catch (Exception e) {
-            Log.e(TAG, "Could not enter the foreground", e);
+            /* Denied POST_NOTIFICATIONS on 13+, or a background start: the
+             * service then cannot stay alive and the audio dies with the app. */
+            Log.e(TAG, "Foreground Failed", e);
+            new Handler(Looper.getMainLooper()).post(() ->
+                Toast.makeText(getApplicationContext(),
+                    "Background audio failed to start.", Toast.LENGTH_LONG).show());
         }
     }
 

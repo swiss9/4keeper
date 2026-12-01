@@ -196,10 +196,6 @@ let clipboardLastPrompt = '';
 let clipboardLastPromptAt = 0;
 let clipboardCheckBusy = false;
 let pendingDownloadPrompt = null;
-/* yt-dlp page waiting for the user to pick a quality. */
-let pendingYtdlpFormats = null;
-let ytdlpFormatsTab = 'video';
-let ytdlpDownloadPending = false;
 let contextMenuTarget = null;
 let tabMedia = {};
 let tabDownloadIndex = {};
@@ -298,13 +294,6 @@ const dom = {
   downloadPromptDomain: $('downloadPromptDomain'),
   downloadPromptCancel: $('downloadPromptCancel'),
   downloadPromptConfirm: $('downloadPromptConfirm'),
-  ytdlpFormatsSheet: $('ytdlpFormatsSheet'),
-  ytdlpFormatsBackdrop: $('ytdlpFormatsBackdrop'),
-  ytdlpFormatsName: $('ytdlpFormatsName'),
-  ytdlpFormatsCustomName: $('ytdlpFormatsCustomName'),
-  ytdlpFormatsList: $('ytdlpFormatsList'),
-  ytdlpFormatsTabs: $('ytdlpFormatsTabs'),
-  ytdlpFormatsCancel: $('ytdlpFormatsCancel'),
   dlMenuSheet: $('dlMenuSheet'),
   dlMenuBackdrop: $('dlMenuBackdrop'),
   dlMenuIcon: $('dlMenuIcon'),
@@ -2736,147 +2725,6 @@ async function confirmDownloadPrompt() {
   } catch (error) {
     toast('Could not start the download');
   }
-}
-
-/* ------------------------------------------------- yt-dlp quality picker */
-
-/* Native runs yt-dlp over the page and hands back every format it can see, so
- * the user picks a resolution instead of always getting "best". */
-function openYtdlpFormats(data) {
-  const url = String((data && data.url) || '');
-  if (!isHttpUrl(url)) return;
-  const formats = Array.isArray(data && data.formats) ? data.formats : [];
-  pendingYtdlpFormats = {
-    url,
-    title: String((data && data.title) || ''),
-    tabId: Number((data && data.tabId) || activeTabId),
-    formats
-  };
-  if (dom.ytdlpFormatsName) {
-    dom.ytdlpFormatsName.textContent = pendingYtdlpFormats.title || hostOf(url) || 'Video';
-  }
-  /* Prefilled with the title so downloading keeps the name; the user edits it
-   * in place when the site's title is 90 characters of SEO noise. */
-  if (dom.ytdlpFormatsCustomName) {
-    dom.ytdlpFormatsCustomName.value =
-      pendingYtdlpFormats.title || hostOf(url) || '';
-  }
-  ytdlpFormatsTab = 'video';
-  updateYtdlpTabs();
-  renderYtdlpFormats();
-  overlays.add('ytdlpFormats');
-  if (dom.ytdlpFormatsSheet) {
-    dom.ytdlpFormatsSheet.classList.add('open');
-    dom.ytdlpFormatsSheet.setAttribute('aria-hidden', 'false');
-  }
-  if (dom.ytdlpFormatsBackdrop) dom.ytdlpFormatsBackdrop.classList.add('open');
-  syncNativeVisibility();
-}
-
-function updateYtdlpTabs() {
-  if (!dom.ytdlpFormatsTabs) return;
-  dom.ytdlpFormatsTabs.querySelectorAll('[data-ytdlp-tab]').forEach((tab) => {
-    const active = tab.getAttribute('data-ytdlp-tab') === ytdlpFormatsTab;
-    tab.classList.toggle('is-active', active);
-    tab.setAttribute('aria-selected', active ? 'true' : 'false');
-  });
-}
-
-/* vcodec "none" is an audio-only track; anything else carries a picture.
- * Native sends vcodec/acodec, with video/audio as the older fallback. */
-function ytdlpFormatsFor(kind) {
-  const formats = (pendingYtdlpFormats && pendingYtdlpFormats.formats) || [];
-  return formats.filter((format) => {
-    const hasVideo = format.vcodec != null
-      ? String(format.vcodec).toLowerCase() !== 'none'
-      : format.video === true;
-    return kind === 'audio' ? !hasVideo : hasVideo;
-  });
-}
-
-function renderYtdlpFormats() {
-  if (!dom.ytdlpFormatsList) return;
-  dom.ytdlpFormatsList.textContent = '';
-  const rows = [];
-  /* "Best" stays first on the video tab: most people never want to think
-   * about codecs. */
-  if (ytdlpFormatsTab === 'video') {
-    rows.push({ id: 'bestvideo+bestaudio/best', resolution: 'Best', ext: '', size: 0, video: true, audio: true });
-  }
-  rows.push(...ytdlpFormatsFor(ytdlpFormatsTab));
-  if (!rows.length) {
-    const empty = document.createElement('p');
-    empty.className = 'ytdlp-empty';
-    empty.textContent = 'No ' + ytdlpFormatsTab + ' formats on this page';
-    dom.ytdlpFormatsList.appendChild(empty);
-    return;
-  }
-  rows.forEach((format) => dom.ytdlpFormatsList.appendChild(ytdlpFormatRow(format)));
-}
-
-function ytdlpFormatRow(format) {
-  const row = document.createElement('button');
-  row.type = 'button';
-  row.className = 'ytdlp-row';
-  row.setAttribute('role', 'option');
-  row.setAttribute('aria-selected', 'false');
-  const quality = String(format.resolution || '');
-  const label = document.createElement('span');
-  label.className = 'ytdlp-res';
-  if (!quality || quality === 'audio only') label.textContent = format.audio && !format.video ? 'Audio' : 'Best';
-  else label.textContent = quality.replace('x', '\u00d7');
-  const meta = document.createElement('span');
-  meta.className = 'ytdlp-meta';
-  const bits = [];
-  if (format.ext) bits.push(String(format.ext).toUpperCase());
-  if (Number(format.size) > 0) bits.push(formatBytes(Number(format.size)));
-  if (format.video && !format.audio) bits.push('no audio');
-  /* Audio formats are told apart by bitrate, not by extension. */
-  const abr = Number(format.abr) || 0;
-  if (abr > 0 && !format.video) bits.push(Math.round(abr) + 'kbps');
-  meta.textContent = bits.join(' \u00b7 ') || 'Video + audio';
-  row.appendChild(label);
-  row.appendChild(meta);
-  row.addEventListener('click', () => startYtdlpFormat(format.id));
-  return row;
-}
-
-function startYtdlpFormat(formatId) {
-  const pending = pendingYtdlpFormats;
-  /* One tap, one job: the sheet is gone before the promise even starts, so a
-   * second tap or a late ytdlpFormatsFound cannot reopen it in a loop. */
-  if (!pending || ytdlpDownloadPending) return;
-  /* Read the name field first: closing the sheet clears the pending state. */
-  const filename = dom.ytdlpFormatsCustomName
-    ? dom.ytdlpFormatsCustomName.value.trim()
-    : '';
-  ytdlpDownloadPending = true;
-  closeYtdlpFormats();
-  callPlugin('startYtdlpDownload', {
-    url: pending.url,
-    formatId: String(formatId || ''),
-    title: pending.title,
-    customName: filename,
-    tabId: pending.tabId
-  }).then(() => {
-    toast('Downloading\u2026');
-    if (dashboardActive) refreshDashboardDownloads();
-    else fetchDownloads();
-  }).catch(() => toast('Could not start the download')).finally(() => {
-    ytdlpDownloadPending = false;
-  });
-}
-
-function closeYtdlpFormats() {
-  const wasOpen = overlays.has('ytdlpFormats');
-  overlays.delete('ytdlpFormats');
-  pendingYtdlpFormats = null;
-  if (dom.ytdlpFormatsSheet) {
-    dom.ytdlpFormatsSheet.classList.remove('open');
-    dom.ytdlpFormatsSheet.setAttribute('aria-hidden', 'true');
-  }
-  if (dom.ytdlpFormatsBackdrop) dom.ytdlpFormatsBackdrop.classList.remove('open');
-  if (wasOpen) syncNativeVisibility();
 }
 
 /* ------------------------------------------------------ Long-press menu */
@@ -5816,17 +5664,6 @@ function attachUiListeners() {
   if (dom.downloadPromptCancel) dom.downloadPromptCancel.addEventListener('click', closeDownloadPrompt);
   if (dom.downloadPromptConfirm) dom.downloadPromptConfirm.addEventListener('click', confirmDownloadPrompt);
   if (dom.downloadPromptBackdrop) dom.downloadPromptBackdrop.addEventListener('click', closeDownloadPrompt);
-  if (dom.ytdlpFormatsCancel) dom.ytdlpFormatsCancel.addEventListener('click', closeYtdlpFormats);
-  if (dom.ytdlpFormatsBackdrop) dom.ytdlpFormatsBackdrop.addEventListener('click', closeYtdlpFormats);
-  if (dom.ytdlpFormatsTabs) {
-    dom.ytdlpFormatsTabs.addEventListener('click', (event) => {
-      const tab = event.target.closest('[data-ytdlp-tab]');
-      if (!tab) return;
-      ytdlpFormatsTab = tab.getAttribute('data-ytdlp-tab');
-      updateYtdlpTabs();
-      renderYtdlpFormats();
-    });
-  }
   if (dom.dlMenuBackdrop) dom.dlMenuBackdrop.addEventListener('click', closeDownloadMenu);
   if (dom.dlMenuList) {
     dom.dlMenuList.addEventListener('click', (event) => {
@@ -6507,12 +6344,6 @@ function attachNativeListeners() {
     if (pct) pct.textContent = percent + '%';
   });
 
-  /* yt-dlp listed the formats of a page the sniffer could not stream. */
-  listen('ytdlpFormatsFound', (data) => {
-    if (!data || !data.url) return;
-    openYtdlpFormats(data);
-  });
-
   /* yt-dlp explains itself on stderr; the toast is only good for one line, so
    * the full text goes to the row and to the "View error" modal. */
   listen('ytdlpError', (data) => {
@@ -6563,10 +6394,6 @@ function handleBack() {
   }
   if (overlays.has('downloadMenu')) {
     closeDownloadMenu();
-    return true;
-  }
-  if (overlays.has('ytdlpFormats')) {
-    closeYtdlpFormats();
     return true;
   }
   if (overlays.has('downloadPrompt')) {

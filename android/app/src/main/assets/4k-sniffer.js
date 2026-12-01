@@ -71,6 +71,11 @@
     var tabButtons = {};
     var mode = 'direct';
     var userPickedTab = false;
+    /* yt-dlp tab state: the format list comes from a native probe, so it is
+     * cached per page and the poll is stopped when the sheet closes. */
+    var ytProbe = { href: '', done: false, json: '' };
+    var ytTimer = null;
+    var ytFormat = '';
 
     function tabButton(key, label) {
       var button = d.createElement('button');
@@ -161,6 +166,8 @@
       scrim.style.opacity = '0';
       scrim.style.pointerEvents = 'none';
       sheet.style.transform = 'translateY(140%)';
+      if (ytTimer) clearInterval(ytTimer);
+      ytTimer = null;
     }
     function clear(node) {
       while (node.firstChild) node.removeChild(node.firstChild);
@@ -359,6 +366,141 @@
       return node;
     }
 
+    /* One tappable format line. An empty id means "best", which is what a user
+     * who does not care about codecs should always get first. */
+    function ytOption(id, label, selected, pick) {
+      var li = d.createElement('li');
+      var button = d.createElement('button');
+      button.type = 'button';
+      button.setAttribute('role', 'option');
+      button.setAttribute('aria-selected', selected ? 'true' : 'false');
+      button.textContent = label;
+      button.style.cssText = 'width:100%;text-align:left;height:44px;border-radius:12px;'
+        + 'padding:0 12px;cursor:pointer;font:500 14px system-ui,-apple-system,sans-serif;'
+        + (selected
+          ? 'border:1px solid rgba(255,255,255,.9);background:rgba(255,255,255,.18);color:#fafafa;'
+          : 'border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.06);'
+            + 'color:rgba(255,255,255,.85);');
+      button.onclick = function (event) {
+        event.stopPropagation();
+        pick(id);
+      };
+      li.appendChild(button);
+      return li;
+    }
+
+    function ytLabel(format) {
+      var bits = [];
+      var res = String(format.resolution || '');
+      if (format.video) bits.push(res && res !== 'audio only' ? res.replace('x', '\u00d7') : 'Video');
+      else bits.push('Audio');
+      if (format.ext) bits.push(String(format.ext).toUpperCase());
+      if (Number(format.size) > 0) bits.push((Number(format.size) / 1048576).toFixed(1) + ' MB');
+      if (format.video && !format.audio) bits.push('no audio');
+      var abr = Number(format.abr) || 0;
+      if (abr > 0 && !format.video) bits.push(Math.round(abr) + 'kbps');
+      return bits.join(' \u00b7 ');
+    }
+
+    /* The whole download flow lives here: a typed name, the formats yt-dlp
+     * reports for this page, one Download button. The probe takes seconds, so
+     * the list fills when it answers and stays on "Best available" otherwise. */
+    function ytdlpBlock() {
+      var wrap = d.createElement('div');
+      wrap.style.cssText = 'display:flex;flex-direction:column;gap:8px;padding:12px 2px 16px';
+
+      var heading = d.createElement('div');
+      heading.textContent = 'Save as';
+      heading.style.cssText = 'font:600 11px system-ui,sans-serif;letter-spacing:.08em;'
+        + 'text-transform:uppercase;color:rgba(255,255,255,.55)';
+      wrap.appendChild(heading);
+
+      var input = d.createElement('input');
+      input.type = 'text';
+      input.value = pageTitle();
+      input.setAttribute('aria-label', 'File name');
+      input.style.cssText = 'height:44px;border-radius:12px;border:1px solid rgba(255,255,255,.16);'
+        + 'background:rgba(255,255,255,.08);color:#fafafa;padding:0 12px;width:100%;'
+        + 'box-sizing:border-box;font:400 15px system-ui,sans-serif';
+      wrap.appendChild(input);
+
+      var options = d.createElement('ul');
+      options.style.cssText = 'list-style:none;margin:0;padding:0;display:flex;flex-direction:column;'
+        + 'gap:6px;max-height:34vh;overflow-y:auto';
+      wrap.appendChild(options);
+
+      var formats = [];
+      try {
+        formats = (JSON.parse(ytProbe.json || '{}').formats || []).filter(function (f) {
+          return f && f.id;
+        });
+      } catch (error) {
+        formats = [];
+      }
+
+      function paint() {
+        clear(options);
+        options.appendChild(ytOption('', 'Best available', ytFormat === '', function () {
+          ytFormat = '';
+          paint();
+        }));
+        for (var i = 0; i < formats.length && i < 60; i++) {
+          (function (format) {
+            options.appendChild(ytOption(format.id, ytLabel(format), ytFormat === format.id,
+              function () {
+                ytFormat = format.id;
+                paint();
+              }));
+          })(formats[i]);
+        }
+      }
+      paint();
+
+      wrap.appendChild(bigButton('Download', true, function () {
+        window.FourKeeperHost.downloadYtdlpFormat(
+          location.href, tk, pageTitle(), ytFormat || 'best', input.value.trim());
+      }));
+
+      ytFormat = '';
+      if (ytProbe.href !== location.href) {
+        ytProbe = { href: location.href, done: false, json: '' };
+        if (ytTimer) clearInterval(ytTimer);
+        ytTimer = null;
+        try {
+          window.FourKeeperHost.probeYtdlp(location.href, tk);
+        } catch (error) {
+          return wrap;
+        }
+        var started = Date.now();
+        ytTimer = setInterval(function () {
+          var raw = '';
+          try {
+            raw = window.FourKeeperHost.ytdlpFormats(tk) || '';
+          } catch (error) {
+          }
+          if (!raw) {
+            if (Date.now() - started > 25000) {
+              clearInterval(ytTimer);
+              ytTimer = null;
+            }
+            return;
+          }
+          clearInterval(ytTimer);
+          ytTimer = null;
+          ytProbe.done = true;
+          ytProbe.json = raw;
+          try {
+            formats = (JSON.parse(raw).formats || []).filter(function (f) {
+              return f && f.id;
+            });
+          } catch (error) {
+          }
+          paint();
+        }, 700);
+      }
+      return wrap;
+    }
+
     function render() {
       clear(list);
       /* Any site can carry media: a plain <video>, a stream the sniffer saw in
@@ -378,8 +520,8 @@
           list.appendChild(emptyLine('yt-dlp is not available for this page.'));
         } else {
           /* The page is never one of its own preview players: only the URL is
-           * handed to the extractor, which lists the real qualities. */
-          list.appendChild(row({ url: location.href, kind: 'page' }));
+           * handed to the extractor, which lists the real qualities here. */
+          list.appendChild(ytdlpBlock());
         }
       } else if (items.length) {
         for (var i = 0; i < items.length; i++) list.appendChild(row(items[i]));

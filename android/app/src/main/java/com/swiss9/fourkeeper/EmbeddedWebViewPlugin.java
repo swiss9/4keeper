@@ -556,6 +556,9 @@ public class EmbeddedWebViewPlugin extends Plugin {
     /* yt-dlp jobs run one at a time: the finished file is identified by its
      * timestamp in the shared download folder. */
     private ExecutorService ytdlpExecutor;
+    /* Formats of the last in-page probe, as JSON; "" while a probe runs. The
+     * injected script cannot receive listener events, so it polls this. */
+    private volatile String ytdlpFormatsJson = "";
     private boolean ytdlpReady;
     /* A stale extractor is what turns YouTube into "Sign in to confirm you're not
      * a bot", so launch refreshes yt-dlp unless Downloader settings opt out. */
@@ -1019,7 +1022,8 @@ public class EmbeddedWebViewPlugin extends Plugin {
             if (activity == null) return;
             final String target = url;
             final String title = titleText == null ? "" : titleText.trim();
-            activity.runOnUiThread(() -> startYtdlpDownload(target, tabId, title, null, null));
+            activity.runOnUiThread(() ->
+                startYtdlpDownload(target, tabId, title, "bestvideo+bestaudio/best", null));
         }
 
         /* Quality presets from the unified page sheet: yt-dlp merges the matching
@@ -1034,6 +1038,43 @@ public class EmbeddedWebViewPlugin extends Plugin {
             final String title = titleText == null ? "" : titleText.trim();
             final String format = ytdlpQualitySelector(quality);
             activity.runOnUiThread(() -> startYtdlpDownload(target, tabId, title, format, null));
+        }
+
+        /* The in-page yt-dlp tab: probe the page, then poll ytdlpFormats(). */
+        @JavascriptInterface
+        public void probeYtdlp(String url, String token) {
+            if (!secretToken.equals(token)) return;
+            if (url == null || url.isEmpty()) return;
+            ytdlpFormatsJson = "";
+            probeYtdlpFormats(url, tabId, "");
+        }
+
+        /* JSON of the last probe, "" while it is still running. */
+        @JavascriptInterface
+        public String ytdlpFormats(String token) {
+            return secretToken.equals(token) ? ytdlpFormatsJson : "";
+        }
+
+        /* One tap on a listed format: the id goes to yt-dlp as picked (a
+         * video-only id gets bestaudio merged in), and a typed name becomes both
+         * the record label and the file name. */
+        @JavascriptInterface
+        public void downloadYtdlpFormat(String url, String token, String titleText,
+                                        String formatId, String fileName) {
+            if (!secretToken.equals(token)) return;
+            if (url == null || url.isEmpty()) return;
+            Activity activity = getActivity();
+            if (activity == null) {
+                toast("The app is not in the foreground.");
+                return;
+            }
+            final String target = url;
+            final String title = titleText == null ? "" : titleText.trim();
+            final String name = fileName == null ? "" : fileName.trim();
+            final String format = formatId == null || formatId.trim().isEmpty()
+                ? "bestvideo+bestaudio/best" : formatId.trim();
+            activity.runOnUiThread(() ->
+                startYtdlpDownload(target, tabId, title, format, name.isEmpty() ? null : name));
         }
 
         @JavascriptInterface
@@ -1103,8 +1144,10 @@ public class EmbeddedWebViewPlugin extends Plugin {
         });
     }
 
-    /* One progressive format carries audio and video; ExoPlayer cannot play a
-     * DASH video+audio pair without a merge, so the stream is resolved first. */
+    /* Plays a page by resolving one progressive mp4 with yt-dlp: a DASH
+     * video+audio pair cannot be opened by ExoPlayer without a merge. Every step
+     * is logged and toasted, because a silent resolve looks exactly like a dead
+     * button on the device. */
     private void playYtdlpPage(String page) {
         ExecutorService executor = ytdlpExecutor;
         if (executor == null) {
@@ -1115,24 +1158,41 @@ public class EmbeddedWebViewPlugin extends Plugin {
             String stream = null;
             try {
                 toast("Extracting stream\u2026");
+                Log.d(TAG, "yt-dlp -g -f \"best[ext=mp4]/best\" " + page);
                 ensureYtdlp();
                 YoutubeDLRequest request = new YoutubeDLRequest(page);
                 request.addOption("--no-playlist");
+                request.addOption("--no-check-certificate");
                 addYoutubeWorkarounds(request);
-                /* Strictly mp4: ExoPlayer opens it on every device, while a vp9
-                 * or av01 stream from a plain /best fails with "cannot be
-                 * played". Non-mp4 has no fallback; Download handles those. */
-                request.addOption("-f", "best[ext=mp4][vcodec!=none][acodec!=none]/best[ext=mp4]");
+                request.addOption("-f", "best[ext=mp4]/best");
                 File cookies = youtubeCookiesFile();
                 if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
                 request.addOption("-g");
                 YoutubeDLResponse response = YoutubeDL.getInstance().execute(request, null, null);
+                Log.d(TAG, "yt-dlp exit=" + response.getExitCode()
+                    + " out=" + response.getOut() + " err=" + response.getErr());
                 if (response.getExitCode() == 0) stream = firstHttpLine(response.getOut());
+                else toast("yt-dlp failed: " + firstLine(response.getErr()));
             } catch (Exception error) {
                 Log.e(TAG, "yt-dlp play failed: " + page, error);
+                toast("yt-dlp error: " + error.getMessage());
             }
             if (stream == null) {
-                toast("No MP4 stream. Try downloading instead.");
+                toast("No stream URL from yt-dlp. Try Download.");
+                return;
+            }
+            String lower = stream.toLowerCase(Locale.US);
+            Log.d(TAG, "player url: " + stream);
+            /* YouTube's HLS manifest is a text index ExoPlayer opens as a broken
+             * track on most devices, so it is never handed to the player. */
+            if (lower.contains(".m3u8")) {
+                Log.e(TAG, "Rejected HLS stream: " + stream);
+                toast("HLS stream rejected. Try Download.");
+                return;
+            }
+            if (!lower.contains(".mp4") && !lower.contains(".webm")) {
+                Log.e(TAG, "Rejected non-mp4 stream: " + stream);
+                toast("Not an MP4/WebM stream. Try Download.");
                 return;
             }
             openPlayer(stream, "video");
@@ -1744,45 +1804,46 @@ public class EmbeddedWebViewPlugin extends Plugin {
         }
 
         /**
-         * The page's own fullscreen button hands WebView a custom view. Mirroring
-         * it here only re-renders the page player, so the tap opens the native
-         * player instead: yt-dlp resolves a watch page, and any other site hands
-         * over the stream the sniffer saw for this tab. With nothing to hand over
-         * the site keeps its own fullscreen.
+         * The page's own fullscreen button hands WebView a custom view.
+         * Capacitor ships no fullscreen container, so the framework default
+         * leaves a black screen: attach the view to the activity's decor view,
+         * which already covers the display, and the site's own landscape player
+         * works. Every failure is toasted, never swallowed.
          */
         @Override
         public void onShowCustomView(View view, CustomViewCallback callback) {
-            Tab tab = tabs.get(tabId);
-            String page = tab == null ? null : tab.url;
-            if (isYtdlpPage(page)) {
-                callback.onCustomViewHidden();
-                playYtdlpPage(page);
-                return;
-            }
-            String[] media = lastTabMedia(tabId);
-            if (media != null) {
-                callback.onCustomViewHidden();
-                openPlayer(media[0], media[1]);
-                return;
-            }
-            /* The site's own fullscreen player. Capacitor's WebView has no
-             * fullscreen container, so the framework's default does nothing and
-             * the screen stays black. Attach the view to the activity's decor
-             * view, which already covers the whole screen. */
             Activity activity = getActivity();
-            if (activity == null || customView != null) {
-                callback.onCustomViewHidden();
+            Log.d(TAG, "onShowCustomView activity=" + activity + " hasView=" + (view != null)
+                + " current=" + (customView != null));
+            if (activity == null || view == null || customView != null) {
+                try {
+                    callback.onCustomViewHidden();
+                } catch (Exception ignored) {
+                }
+                toast("Fullscreen failed.");
                 return;
             }
-            ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
-            customView = view;
-            customViewCallback = callback;
-            view.setBackgroundColor(Color.BLACK);
-            decor.addView(view, new ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-            decor.setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+            try {
+                ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
+                customView = view;
+                customViewCallback = callback;
+                view.setBackgroundColor(Color.BLACK);
+                decor.addView(view, new ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                decor.setSystemUiVisibility(
+                    View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+                Log.d(TAG, "Fullscreen view attached to the decor view");
+            } catch (Exception error) {
+                Log.e(TAG, "Fullscreen failed", error);
+                customView = null;
+                customViewCallback = null;
+                try {
+                    callback.onCustomViewHidden();
+                } catch (Exception ignored) {
+                }
+                toast("Fullscreen failed.");
+            }
         }
 
         @Override
@@ -3430,12 +3491,9 @@ public class EmbeddedWebViewPlugin extends Plugin {
             toast("The downloader is not ready yet.");
             return -1L;
         }
-        /* No format chosen yet: list them and let the sheet pick. The probe only
-         * simulates, so it costs one extractor run and no bytes. */
-        if (formatId == null) {
-            probeYtdlpFormats(url, sourceTabId, title);
-            return -1L;
-        }
+        /* No format chosen: the in-page picker is the only chooser now, so a
+         * plain Download takes the best video+audio pair yt-dlp can merge. */
+        if (formatId == null) formatId = "bestvideo+bestaudio/best";
         File dir = MainActivity.downloadFolder(getContext());
         if (!dir.exists() && !dir.mkdirs()) {
             toast("Could not create the download folder.");
@@ -3689,6 +3747,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             data.put("title", title == null ? "" : title);
             data.put("tabId", sourceTabId);
             data.put("formats", formats);
+            ytdlpFormatsJson = data.toString();
             notifyListeners("ytdlpFormatsFound", data);
         });
     }
@@ -3845,7 +3904,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         /* A watch page has no stream of its own, so the plain downloader would
          * save the HTML player as a video. yt-dlp extracts the real file. */
         if (isYtdlpPage(url)) {
-            startYtdlpDownload(url, sourceTabId, filename, null, null);
+            startYtdlpDownload(url, sourceTabId, filename, "bestvideo+bestaudio/best", null);
             return true;
         }
         File dir = MainActivity.downloadFolder(getContext());

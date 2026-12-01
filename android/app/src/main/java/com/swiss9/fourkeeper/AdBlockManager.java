@@ -1,7 +1,10 @@
 package com.swiss9.fourkeeper;
 
 import android.content.Context;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
+import android.widget.Toast;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -111,8 +114,15 @@ public class AdBlockManager {
             source = "assets/" + BUNDLED_LIST;
         }
         blockedHosts = hosts;
-        Log.d("AdBlock", "Hosts loaded: " + blockedHosts.size());
+        Log.d("AdBlock", "Parsed " + blockedHosts.size() + " hosts");
         Log.d("AdBlock", "Source: " + source);
+        if (blockedHosts.isEmpty()) {
+            /* An empty list blocks nothing and looks like a broken AdBlock
+             * switch, so the reason has to reach the screen. */
+            Log.e("AdBlock", "AdBlock list failed to load (0 hosts)");
+            new Handler(Looper.getMainLooper()).post(() ->
+                Toast.makeText(context, "AdBlock list failed to load!", Toast.LENGTH_LONG).show());
+        }
     }
 
     /* The cached hosts file only exists after the first successful update, so

@@ -111,7 +111,7 @@ public class AdBlockManager {
             source = "assets/" + BUNDLED_LIST;
         }
         blockedHosts = hosts;
-        Log.d("AdBlock", "Loaded " + blockedHosts.size() + " hosts");
+        Log.d("AdBlock", "Hosts loaded: " + blockedHosts.size());
         Log.d("AdBlock", "Source: " + source);
     }
 

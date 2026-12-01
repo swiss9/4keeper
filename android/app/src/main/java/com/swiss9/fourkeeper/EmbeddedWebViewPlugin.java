@@ -1679,6 +1679,10 @@ public class EmbeddedWebViewPlugin extends Plugin {
 
     private class TabChromeClient extends WebChromeClient {
         private final int tabId;
+        /* The site's fullscreen view while it is on screen, with the callback
+         * that has to be told when it leaves. */
+        private View customView;
+        private CustomViewCallback customViewCallback;
 
         TabChromeClient(int tabId) {
             this.tabId = tabId;
@@ -1756,7 +1760,41 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 openPlayer(media[0], media[1]);
                 return;
             }
-            super.onShowCustomView(view, callback);
+            /* The site's own fullscreen player. Capacitor's WebView has no
+             * fullscreen container, so the framework's default does nothing and
+             * the screen stays black. Attach the view to the activity's decor
+             * view, which already covers the whole screen. */
+            Activity activity = getActivity();
+            if (activity == null || customView != null) {
+                callback.onCustomViewHidden();
+                return;
+            }
+            ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
+            customView = view;
+            customViewCallback = callback;
+            view.setBackgroundColor(Color.BLACK);
+            decor.addView(view, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            decor.setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        }
+
+        @Override
+        public void onHideCustomView() {
+            View view = customView;
+            CustomViewCallback callback = customViewCallback;
+            customView = null;
+            customViewCallback = null;
+            Activity activity = getActivity();
+            if (activity != null) {
+                ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
+                if (view != null && view.getParent() == decor) decor.removeView(view);
+                decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+            }
+            /* The page keeps drawing its own player only after the callback
+             * confirms the custom view is gone. */
+            if (callback != null) callback.onCustomViewHidden();
         }
 
         @Override
@@ -1822,6 +1860,9 @@ public class EmbeddedWebViewPlugin extends Plugin {
             final String url = request.getUrl().toString();
             final String kind = mediaKind(url);
             if (kind == null) return;
+            /* Ad creative is media too, and it is often the first stream a page
+             * requests: drop it before it reaches the sniffer list. */
+            if (isAdMedia(url)) return;
             /* Called on a WebView IO thread for every sub-resource. Skip URLs we
              * already know about before hopping to the UI thread, otherwise a
              * media-heavy page queues thousands of redundant runnables. */
@@ -3528,7 +3569,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
 
     /** One line per format; tabs keep "audio only" and "1920x1080" parseable. */
     private static final String YTDLP_FORMAT_TEMPLATE =
-        "%(format_id)s\t%(ext)s\t%(resolution)s\t%(filesize,filesize_approx)s\t%(vcodec)s\t%(acodec)s";
+        "%(format_id)s\t%(ext)s\t%(resolution)s\t%(filesize,filesize_approx)s\t%(vcodec)s\t%(acodec)s\t%(abr)s";
 
     /* Format ids the last probe reported as audio-only (140, 251, ...). Merging
      * one with +bestaudio asks yt-dlp for two audio tracks. */
@@ -3678,6 +3719,11 @@ public class EmbeddedWebViewPlugin extends Plugin {
             format.put("audio", audio);
             format.put("vcodec", parts[4].trim());
             format.put("acodec", parts[5].trim());
+            /* 128kbps and friends: the audio tab is otherwise a list of
+             * extensions with nothing to tell the formats apart. */
+            String abr = parts.length > 6 ? parts[6].trim() : "";
+            if ("NA".equals(abr)) abr = "";
+            format.put("abr", abr);
             formats.put(format);
         }
         return formats;
@@ -4225,8 +4271,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         call.resolve(result);
     }
 
-    /* The WebView cookie jar cannot be turned into a Netscape file, so the user
-     * imports one exported from a desktop browser. */
+    /* Picks a cookies.txt the user exported from a desktop browser. */
     @PluginMethod
     public void importCookies(PluginCall call) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -4295,37 +4340,66 @@ public class EmbeddedWebViewPlugin extends Plugin {
     /* Pasted into the settings text area: no clipboard read, no file picker and
      * no file manager, which is the one path that works on every Android. */
     @PluginMethod
-    public void saveCookies(PluginCall call) {
+    /* The textarea holds a cookies.txt the user exported elsewhere; it is
+     * already the Netscape format yt-dlp reads, so it is written verbatim. */
+    @PluginMethod
+    public void saveCookiesText(PluginCall call) {
         String text = call.getString("text", "");
-        if (text == null) text = "";
-        text = text.replace("\r\n", "\n").trim();
-        if (text.isEmpty()) {
+        if (text == null || text.trim().isEmpty()) {
             call.reject("Paste the cookies.txt content first");
             return;
         }
-        if (!text.contains("youtube.com")) {
-            call.reject("That does not look like a cookies.txt file");
-            return;
-        }
-        int lines = 0;
-        for (String line : text.split("\n")) {
-            if (!line.startsWith("#") && line.split("\t").length >= 7) lines++;
-        }
-        if (lines == 0) {
-            call.reject("No cookie lines found. Export the file with 'Get cookies.txt LOCALLY'");
-            return;
-        }
-        try (OutputStream out = new FileOutputStream(new File(getContext().getFilesDir(), "youtube_cookies.txt"))) {
-            out.write((text + "\n").getBytes("UTF-8"));
-        } catch (Exception error) {
-            Log.e(TAG, "Could not save the cookies", error);
+        if (!writeCookiesFile(text)) {
             call.reject("Could not save the cookies");
             return;
         }
-        toast("Saved " + lines + " cookies");
+        toast("Cookies saved");
         JSObject result = new JSObject();
-        result.put("cookies", lines);
+        result.put("success", true);
         call.resolve(result);
+    }
+
+    /* Fallback for someone already signed in to YouTube inside 4Keeper: the
+     * WebView jar holds the session as "name=value; ...", so it is rewritten as
+     * a Netscape file, the only format yt-dlp accepts. */
+    @PluginMethod
+    public void extractCookies(PluginCall call) {
+        String raw = CookieManager.getInstance().getCookie("https://youtube.com");
+        if (raw == null || raw.trim().isEmpty()) {
+            call.reject("Sign in to YouTube in 4Keeper first");
+            return;
+        }
+        StringBuilder file = new StringBuilder("# Netscape HTTP Cookie File\n");
+        int count = 0;
+        for (String pair : raw.split(";\\s*")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            file.append(".youtube.com\tTRUE\t/\tTRUE\t0\t")
+                .append(pair.substring(0, eq).trim())
+                .append('\t')
+                .append(pair.substring(eq + 1))
+                .append('\n');
+            count++;
+        }
+        if (count == 0 || !writeCookiesFile(file.toString())) {
+            call.reject("Could not read the YouTube cookies");
+            return;
+        }
+        toast("Extracted " + count + " cookies");
+        JSObject result = new JSObject();
+        result.put("success", true);
+        result.put("cookies", count);
+        call.resolve(result);
+    }
+
+    private boolean writeCookiesFile(String text) {
+        try (OutputStream out = new FileOutputStream(new File(getContext().getFilesDir(), "youtube_cookies.txt"))) {
+            out.write(text.getBytes("UTF-8"));
+            return true;
+        } catch (Exception error) {
+            Log.e(TAG, "Could not save the cookies", error);
+            return false;
+        }
     }
 
     @PluginMethod

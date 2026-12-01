@@ -2831,6 +2831,9 @@ function ytdlpFormatRow(format) {
   if (format.ext) bits.push(String(format.ext).toUpperCase());
   if (Number(format.size) > 0) bits.push(formatBytes(Number(format.size)));
   if (format.video && !format.audio) bits.push('no audio');
+  /* Audio formats are told apart by bitrate, not by extension. */
+  const abr = Number(format.abr) || 0;
+  if (abr > 0 && !format.video) bits.push(Math.round(abr) + 'kbps');
   meta.textContent = bits.join(' \u00b7 ') || 'Video + audio';
   row.appendChild(label);
   row.appendChild(meta);
@@ -4966,7 +4969,6 @@ function renderSettingsRoot() {
       settingSection('YouTube Authentication', `
         <div class="cookie-guide">
           <ol class="cookie-guide-steps">
-            <li>Install Kiwi Browser.</li>
             <li>Install 'Get cookies.txt LOCALLY'.</li>
             <li>Export YouTube cookies.</li>
             <li>Copy the text.</li>
@@ -4974,7 +4976,8 @@ function renderSettingsRoot() {
         </div>
         <textarea id="cookie-paste-box" class="text-input cookie-input" rows="3" autocomplete="off"
           spellcheck="false" autocapitalize="off" placeholder="Paste the copied cookies here"></textarea>
-        ${settingRowAction('upload', 'Save Cookies', 'Write the pasted cookies to the yt-dlp cookie file', 'saveCookies')}
+        ${settingRowAction('upload', 'Save Cookies', 'Write the pasted cookies to the yt-dlp cookie file', 'saveCookiesText')}
+        ${settingRowAction('lock', 'Extract from 4Keeper Login', 'Save the YouTube session this browser is already signed in with', 'extractCookies')}
         ${settingRowAction('copy', 'Copy Cookies to Clipboard', 'Copy the saved cookies.txt back out as text', 'cookiesToClipboard')}
       `) +
       settingSection('Background Playback', `
@@ -5112,12 +5115,26 @@ async function saveCookies(button) {
   }
   if (button) button.setAttribute('aria-busy', 'true');
   try {
-    const result = await callPlugin('saveCookies', { text });
-    const count = Number(result && result.cookies) || 0;
-    toast(count > 0 ? 'Saved ' + count + ' cookies' : 'Cookies saved');
+    await callPlugin('saveCookiesText', { text });
+    toast('Cookies saved');
     if (area) area.value = '';
   } catch (error) {
     toast((error && error.message ? String(error.message) : 'Could not save the cookies').slice(0, 160));
+  } finally {
+    if (button && button.isConnected) button.removeAttribute('aria-busy');
+  }
+}
+
+/* Fallback when the browser is already signed in to YouTube: native reads the
+ * WebView cookie jar and writes it out as a cookies.txt. */
+async function extractCookies(button) {
+  if (button) button.setAttribute('aria-busy', 'true');
+  try {
+    const result = await callPlugin('extractCookies');
+    const count = Number(result && result.cookies) || 0;
+    toast(count > 0 ? 'Extracted ' + count + ' cookies' : 'Cookies extracted');
+  } catch (error) {
+    toast((error && error.message ? String(error.message) : 'Sign in to YouTube in 4Keeper first').slice(0, 160));
   } finally {
     if (button && button.isConnected) button.removeAttribute('aria-busy');
   }
@@ -5306,8 +5323,11 @@ function handleSettingsAction(action) {
     case 'ytdlpUpdate':
       updateYtdlpCore(dom.settingsPage.querySelector('[data-action="ytdlpUpdate"]'));
       break;
-    case 'saveCookies':
-      saveCookies(dom.settingsPage.querySelector('[data-action="saveCookies"]'));
+    case 'saveCookiesText':
+      saveCookies(dom.settingsPage.querySelector('[data-action="saveCookiesText"]'));
+      break;
+    case 'extractCookies':
+      extractCookies(dom.settingsPage.querySelector('[data-action="extractCookies"]'));
       break;
     case 'cookiesToClipboard':
       exportCookiesToClipboard(dom.settingsPage.querySelector('[data-action="cookiesToClipboard"]'));

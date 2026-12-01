@@ -71,7 +71,6 @@
     var tabButtons = {};
     var mode = 'direct';
     var userPickedTab = false;
-    var preset = 'best';
 
     function tabButton(key, label) {
       var button = d.createElement('button');
@@ -97,6 +96,59 @@
     root.appendChild(scrim);
     root.appendChild(sheet);
     (d.body || d.documentElement).appendChild(host);
+
+    /* Overlay player: our own play affordance sits on the site's <video>, so the
+     * sheet no longer needs a separate Play button for the page itself. It lives
+     * in the shadow tree, so site CSS cannot style or hide it. */
+    var playBtn = d.createElement('button');
+    playBtn.type = 'button';
+    playBtn.setAttribute('aria-label', 'Play in 4Keeper');
+    playBtn.textContent = '\u25b6';
+    playBtn.style.cssText = 'position:fixed;display:none;align-items:center;justify-content:center;'
+      + 'z-index:2147483645;width:48px;height:48px;border:0;border-radius:50%;'
+      + 'background:rgba(9,9,11,.82);color:#fafafa;cursor:pointer;padding:0;'
+      + 'font:700 18px/1 system-ui,sans-serif;box-shadow:0 6px 18px rgba(0,0,0,.5)';
+    playBtn.onclick = function (event) {
+      event.stopPropagation();
+      event.preventDefault();
+      var video = biggestVideo();
+      var src = video ? (video.currentSrc || video.src || '') : '';
+      if (/^https?:/i.test(src)) window.FourKeeperHost.playMedia(src, 'video', tk);
+      /* MSE/blob players (YouTube, X) expose no usable URL, so the page goes to
+       * the extractor instead. */
+      else window.FourKeeperHost.playYtdlp(location.href, tk);
+    };
+
+    function biggestVideo() {
+      var best = null;
+      var area = 0;
+      var videos = d.querySelectorAll('video');
+      for (var i = 0; i < videos.length; i++) {
+        var r = videos[i].getBoundingClientRect();
+        if (r.width < 160 || r.height < 90) continue;
+        if (r.width * r.height <= area) continue;
+        area = r.width * r.height;
+        best = videos[i];
+      }
+      return best;
+    }
+
+    /* Bottom-right corner of the player: the site's own controls sit in the
+     * middle and along the bottom centre. */
+    function placePlay() {
+      var video = biggestVideo();
+      if (!video) {
+        playBtn.style.display = 'none';
+        return;
+      }
+      var r = video.getBoundingClientRect();
+      playBtn.style.display = 'flex';
+      playBtn.style.left = Math.round(r.right - 60) + 'px';
+      playBtn.style.top = Math.round(r.bottom - 60) + 'px';
+    }
+    window.addEventListener('scroll', placePlay, { passive: true, capture: true });
+    window.addEventListener('resize', placePlay);
+    root.appendChild(playBtn);
 
     var items = [];
 
@@ -258,19 +310,18 @@
       top.appendChild(meta);
 
       var actions = d.createElement('div');
-      actions.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px';
+      actions.style.cssText = 'display:grid;grid-template-columns:1fr;gap:8px';
 
       if (isPage || isYtdlp(item.url)) {
-        /* A watch page has no stream of its own: yt-dlp resolves the stream for
-         * Play and lists the qualities for Download, so both stay one tap. */
-        actions.appendChild(bigButton('Play', false, function () {
-          window.FourKeeperHost.playYtdlp(item.url, tk);
-        }));
+        /* Playback is the overlay button on the page player: this row only
+         * downloads, and yt-dlp lists every format in the quality picker. */
         actions.appendChild(bigButton('Download', true, function () {
-          if (isPage) window.FourKeeperHost.downloadYtdlpAt(item.url, tk, pageTitle(), preset);
-          else window.FourKeeperHost.downloadYtdlp(item.url, tk, pageTitle());
+          window.FourKeeperHost.downloadYtdlp(item.url, tk, pageTitle());
         }));
       } else {
+        /* A sniffed stream the page never attached to a <video> has no overlay
+         * button, so Play stays here; Play/Download share the row again. */
+        actions.style.gridTemplateColumns = '1fr 1fr';
         actions.appendChild(bigButton('Play', false, function () {
           window.FourKeeperHost.playMedia(item.url, item.kind || 'video', tk);
         }));
@@ -282,45 +333,7 @@
 
       card.appendChild(top);
       card.appendChild(actions);
-      if (isPage) card.appendChild(qualityPicker());
       return card;
-    }
-
-    /* Quality presets for the extractor tab: yt-dlp resolves and merges them
-     * itself, so no probe round trip is needed before the download starts. */
-    var PRESETS = [['best', 'Best'], ['1080', '1080p'], ['audio', 'Audio']];
-
-    function qualityPicker() {
-      var wrap = d.createElement('div');
-      wrap.style.cssText = 'display:grid;grid-template-columns:repeat(3,1fr);gap:8px';
-      var buttons = [];
-      function paint() {
-        for (var i = 0; i < buttons.length; i++) {
-          var on = buttons[i].getAttribute('data-q') === preset;
-          buttons[i].style.cssText = 'height:36px;border-radius:11px;cursor:pointer;'
-            + 'font:600 13px system-ui,-apple-system,sans-serif;'
-            + (on
-              ? 'border:0;background:rgba(255,255,255,.92);color:#09090b'
-              : 'border:1px solid rgba(255,255,255,.16);background:transparent;color:#fafafa');
-        }
-      }
-      for (var i = 0; i < PRESETS.length; i++) {
-        (function (key, label) {
-          var button = d.createElement('button');
-          button.type = 'button';
-          button.textContent = label;
-          button.setAttribute('data-q', key);
-          button.onclick = function (event) {
-            event.stopPropagation();
-            preset = key;
-            paint();
-          };
-          buttons.push(button);
-          wrap.appendChild(button);
-        })(PRESETS[i][0], PRESETS[i][1]);
-      }
-      paint();
-      return wrap;
     }
 
     function paintTabs(page) {
@@ -426,6 +439,7 @@
         if (!host.isConnected && (d.body || d.documentElement)) {
           (d.body || d.documentElement).appendChild(host);
         }
+        placePlay();
         if (location.href !== lastHref) {
           lastHref = location.href;
           /* The new page has its own media. YouTube swaps pages without a load,

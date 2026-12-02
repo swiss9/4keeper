@@ -20,6 +20,7 @@ import androidx.core.app.NotificationCompat;
 import androidx.media.app.NotificationCompat.MediaStyle;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
+import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
@@ -40,6 +41,9 @@ public class MediaPlaybackService extends Service {
 
     /** Notification action: stops playback and drops the notification. */
     public static final String ACTION_STOP = "com.swiss9.fourkeeper.STOP_PLAYBACK";
+
+    /** The media a start request is for, so the item exists before the notification. */
+    public static final String EXTRA_URL = "media_url";
 
     private static final String CHANNEL_ID = "media_playback";
     private static final int NOTIFICATION_ID = 4104;
@@ -102,9 +106,16 @@ public class MediaPlaybackService extends Service {
         return player;
     }
 
-    /** Starts or refreshes the foreground service. */
-    public static void start(Context context) {
+    /** The media id the player is on, or "" when it holds nothing yet. */
+    private static String currentMediaId(ExoPlayer player) {
+        MediaItem item = player.getCurrentMediaItem();
+        return item == null ? "" : String.valueOf(item.mediaId);
+    }
+
+    /** Starts or refreshes the foreground service for one media URL. */
+    public static void start(Context context, String url) {
         Intent intent = new Intent(context, MediaPlaybackService.class);
+        intent.putExtra(EXTRA_URL, url);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent);
@@ -118,19 +129,31 @@ public class MediaPlaybackService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        /* Android kills a foreground service that has not called startForeground()
-         * within ~5s of startForegroundService(). The MediaSession cannot be built
-         * before that: it needs the player as its argument. So the notification
-         * goes up first, then the session, then the notification is refreshed with
-         * the session token that gives it lock-screen controls. */
-        goForeground();
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
             if (player != null) player.pause();
             stopForegroundNow();
             stopSelf();
             return START_STICKY;
         }
-        ExoPlayer active = getPlayer();
+        /* Android kills a foreground service that has not called startForeground()
+         * within ~5s of startForegroundService(), but a mediaPlayback notification
+         * for a player with no media item is the 0:00 that never starts. So the
+         * item goes in first, then the session, then the notification. */
+        String url = intent == null ? null : intent.getStringExtra(EXTRA_URL);
+        ExoPlayer active;
+        try {
+            active = getPlayer();
+            if (url != null && !url.isEmpty() && !url.equals(currentMediaId(active))) {
+                active.setMediaItem(MediaItem.fromUri(url));
+                active.prepare();
+            }
+        } catch (Exception error) {
+            /* No player means no notification to post: stop now rather than let
+             * the 5s deadline kill the app. */
+            Log.e(TAG, "Could not prepare the player", error);
+            stopSelf();
+            return START_STICKY;
+        }
         if (session == null) {
             try {
                 session = new MediaSession.Builder(this, active)
@@ -151,8 +174,7 @@ public class MediaPlaybackService extends Service {
                 Log.e(TAG, "Could not build the media session", e);
             }
         }
-        /* Second pass: the notification now carries the media session token,
-         * which is what gives it lock-screen controls. */
+        /* The session token is what gives the notification its lock-screen controls. */
         goForeground();
         return START_STICKY;
     }

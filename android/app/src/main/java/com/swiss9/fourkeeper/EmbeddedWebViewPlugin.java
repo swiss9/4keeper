@@ -126,12 +126,6 @@ public class EmbeddedWebViewPlugin extends Plugin {
     private static final String APP_DATA_PREFS = "4keeper_appdata";
     private static final String DESKTOP_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36";
-    /* Sent to yt-dlp for cookie-less YouTube extraction: android_vr answers
-     * without a session, but YouTube's edges 403 the extractor's own UA. */
-    private static final String MOBILE_USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) "
-            + "Chrome/120.0.0.0 Mobile Safari/537.36";
-
     /* Per-process secret for the page bridge. Only scripts this plugin injects
      * know it, so a page's own JavaScript cannot drive downloads or playback
      * through FourKeeperHost. */
@@ -1181,20 +1175,10 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 toast("No stream URL from yt-dlp. Try Download.");
                 return;
             }
-            String lower = stream.toLowerCase(Locale.US);
             Log.d(TAG, "player url: " + stream);
-            /* YouTube's HLS manifest is a text index ExoPlayer opens as a broken
-             * track on most devices, so it is never handed to the player. */
-            if (lower.contains(".m3u8")) {
-                Log.e(TAG, "Rejected HLS stream: " + stream);
-                toast("HLS stream rejected. Try Download.");
-                return;
-            }
-            if (!lower.contains(".mp4") && !lower.contains(".webm")) {
-                Log.e(TAG, "Rejected non-mp4 stream: " + stream);
-                toast("Not an MP4/WebM stream. Try Download.");
-                return;
-            }
+            /* No extension filter: yt-dlp answers with googlevideo URLs whose
+             * mime type is in the query string, and ExoPlayer already opens
+             * HLS, DASH and progressive media on its own. */
             openPlayer(stream, "video");
         });
     }
@@ -1401,8 +1385,14 @@ public class EmbeddedWebViewPlugin extends Plugin {
         return false;
     }
 
+    /* 403, not 200: an empty 200 body is a successful resource, so the ad script
+     * keeps going and the page waits for it. A forbidden answer is what the
+     * hosts file used to do. */
     private static WebResourceResponse blockedResponse() {
-        return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+        WebResourceResponse response =
+            new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+        response.setStatusCodeAndReasonPhrase(403, "Forbidden");
+        return response;
     }
 
     /* Link taps never pass through loadPage(), so DNT and DoH are applied to
@@ -3695,16 +3685,14 @@ public class EmbeddedWebViewPlugin extends Plugin {
         return file.isFile() && file.length() > 0 ? file : null;
     }
 
-    /* The web client is the only one that accepts an account's cookies, but it
-     * needs a JS runtime for the challenge. So: with cookies, stay on web; with
-     * no cookies, android_vr still hands out plain stream URLs (and answering
-     * with android_vr *while* sending cookies is what earned the 429s). The
-     * certificate check is skipped because some Android network stacks reject
-     * the extractor's chain. */
+    /* With cookies the default web client is used untouched, because forcing a
+     * client id is what made YouTube answer 429. Without cookies the web client
+     * hides every format behind a PO token, so the extractor is told to list
+     * the formats anyway. The certificate check is skipped because some Android
+     * network stacks reject the extractor's chain. */
     private void addYoutubeWorkarounds(YoutubeDLRequest request) {
         if (youtubeCookiesFile() == null) {
-            request.addOption("--extractor-args", "youtube:player_client=android_vr");
-            request.addOption("--user-agent", MOBILE_USER_AGENT);
+            request.addOption("--extractor-args", "youtube:formats=missing_pot");
         }
         request.addOption("--no-check-certificate");
     }

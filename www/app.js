@@ -4815,11 +4815,8 @@ function renderSettingsRoot() {
         ${settingRowAction('download', 'Check for Updates Now', 'Download the latest yt-dlp extractors', 'ytdlpUpdate')}
       `) +
       settingSection('YouTube Authentication', `
-        ${settingRowAction('copy', 'Paste from Clipboard', 'Fill the box with the text copied on this device', 'pasteCookies')}
-        <textarea id="cookie-paste-box" class="text-input cookie-input" rows="3" autocomplete="off"
-          spellcheck="false" autocapitalize="off" placeholder="Paste the copied cookies here"></textarea>
+        ${settingRowAction('copy', 'Paste from Clipboard', 'Save the cookies.txt copied on this device to yt-dlp', 'pasteCookies')}
         <button class="cookie-help-link" type="button" data-action="cookieHelp">How do I get cookies?</button>
-        ${settingRowAction('upload', 'Save Cookies', 'Write the pasted cookies to the yt-dlp cookie file', 'saveCookiesText')}
         ${settingRowAction('copy', 'Copy Cookies to Clipboard', 'Copy the saved cookies.txt back out as text', 'cookiesToClipboard')}
       `) +
       settingSection('Background Playback', `
@@ -4944,47 +4941,20 @@ async function updateYtdlpCore(button) {
   }
 }
 
-/* The textarea is the whole import path: the WebView jar is a live session and
- * clipboard reads are restricted, so the raw cookies.txt text is the one thing
- * that works everywhere. */
-async function saveCookies(button) {
-  const area = dom.settingsPage ? dom.settingsPage.querySelector('#cookie-paste-box') : null;
-  const text = area ? area.value.trim() : '';
-  if (!text) {
-    toast('Paste the cookies.txt content first');
-    if (area) area.focus();
-    return;
-  }
-  if (button) button.setAttribute('aria-busy', 'true');
-  try {
-    await callPlugin('saveCookiesText', { text });
-    toast('Cookies saved');
-    if (area) area.value = '';
-  } catch (error) {
-    toast((error && error.message ? String(error.message) : 'Could not save the cookies').slice(0, 160));
-  } finally {
-    if (button && button.isConnected) button.removeAttribute('aria-busy');
-  }
-}
-
-/* The clipboard holds a cookies.txt the user copied in another app. Native
- * reads it because a WebView clipboard read needs its own permission prompt. */
+/* The clipboard holds a cookies.txt the user copied in another app, so the paste
+ * is also the save: there is no box to edit it in. */
 async function pasteCookies(button) {
-  const area = dom.settingsPage ? dom.settingsPage.querySelector('#cookie-paste-box') : null;
-  if (!area) return;
   if (button) button.setAttribute('aria-busy', 'true');
   try {
-    const result = await callPlugin('readClipboard');
-    const text = String((result && result.text) || '').trim();
+    const text = String((await readClipboardText()) || '').trim();
     if (!text) {
       toast('Nothing to paste. Copy the cookies text first');
       return;
     }
-    area.value = text;
-    area.focus();
-    toast('Pasted. Tap Save Cookies');
+    await callPlugin('saveCookiesText', { text });
+    toast('Cookies saved');
   } catch (error) {
-    toast('Could not read the clipboard');
+    toast((error && error.message ? String(error.message) : 'Could not save the cookies').slice(0, 160));
   } finally {
     if (button && button.isConnected) button.removeAttribute('aria-busy');
   }
@@ -5182,9 +5152,6 @@ function handleSettingsAction(action) {
       break;
     case 'ytdlpUpdate':
       updateYtdlpCore(dom.settingsPage.querySelector('[data-action="ytdlpUpdate"]'));
-      break;
-    case 'saveCookiesText':
-      saveCookies(dom.settingsPage.querySelector('[data-action="saveCookiesText"]'));
       break;
     case 'pasteCookies':
       pasteCookies(dom.settingsPage.querySelector('[data-action="pasteCookies"]'));

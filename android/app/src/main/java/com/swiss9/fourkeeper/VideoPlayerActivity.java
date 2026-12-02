@@ -167,9 +167,11 @@ public class VideoPlayerActivity extends Activity {
         mediaUrl = url;
 
         /* The player belongs to the service, so the service is what keeps the
-         * audio alive; this activity only attaches to it. */
+         * audio alive; this activity only attaches to it. The URL travels with
+         * the start request, so the service has its media item before it posts
+         * the playback notification. */
         try {
-            MediaPlaybackService.start(this);
+            MediaPlaybackService.start(this, mediaUrl);
             bindService(new Intent(this, MediaPlaybackService.class), connection,
                 Context.BIND_AUTO_CREATE);
         } catch (Exception error) {
@@ -407,6 +409,10 @@ public class VideoPlayerActivity extends Activity {
             player.stop();
             player.setMediaItem(MediaItem.fromUri(mediaUrl));
             player.prepare();
+        } else if (player.getPlaybackState() == Player.STATE_ENDED) {
+            /* The same media that already finished: play() alone does nothing on
+             * an ended player, it has to be rewound first. */
+            player.seekTo(0);
         }
         player.setPlayWhenReady(true);
         spinner.setVisibility(player.getPlaybackState() == Player.STATE_READY ? View.GONE : View.VISIBLE);
@@ -414,15 +420,21 @@ public class VideoPlayerActivity extends Activity {
         scheduleHide();
     }
 
-    /* singleTask re-uses this instance, so a second Play tap arrived here as a
-     * no-op: mediaUrl never changed and attach() was never called again. */
+    /* singleTask re-uses this instance, so a second Play tap arrives here. The
+     * same URL is not a no-op: the video may have ended, which dropped the
+     * notification and stopped the service, so both are armed again. */
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
         String url = intent == null ? null : intent.getStringExtra(EXTRA_URL);
-        if (url == null || url.isEmpty() || url.equals(mediaUrl)) return;
+        if (url == null || url.isEmpty()) return;
         mediaUrl = url;
+        try {
+            MediaPlaybackService.start(this, mediaUrl);
+        } catch (Exception error) {
+            Log.e(TAG, "Could not restart the media service", error);
+        }
         if (player != null) attach(player);
     }
 

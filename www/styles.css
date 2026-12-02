@@ -2619,19 +2619,6 @@ label.setting-row:active,
   color: var(--muted);
 }
 
-/* Paste box for cookies.txt: monospace, tall enough for a few lines. The
- * element selector beats .text-input's own width/height. */
-textarea.cookie-input {
-  box-sizing: border-box;
-  height: auto;
-  min-height: 84px;
-  width: calc(100% - 36px);
-  margin: 10px 18px;
-  padding: 10px 12px;
-  line-height: 1.5;
-  resize: vertical;
-}
-
 /* ------------------------------------------------------------- Choice list */
 
 .choice-list {
@@ -4518,12 +4505,6 @@ html.page-behind .browser {
   background: var(--accent);
   color: var(--accent-fg);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.32);
-}
-
-.onboarding-icon .icon {
-  width: 28px;
-  height: 28px;
-  stroke-width: 2;
 }
 
 .onboarding-title {

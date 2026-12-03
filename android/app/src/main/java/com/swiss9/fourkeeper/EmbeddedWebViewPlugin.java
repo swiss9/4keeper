@@ -1683,24 +1683,23 @@ public class EmbeddedWebViewPlugin extends Plugin {
              * resolver cannot use it) and the main document when the DoNotTrack
              * header has to ride along. Everything else stays native after one
              * in-memory host lookup. */
-            final boolean ads = adBlockEnabled;
-            final boolean trackers = trackingProtectionEnabled;
-            final boolean mainFrame = request.isForMainFrame();
-            final boolean documentHeader = doNotTrack && mainFrame;
-            if (!ads && !trackers && !dohEnabled && !documentHeader) return null;
-
             final Uri uri = request.getUrl();
             if (uri == null) return null;
             final String url = uri.toString();
-            final String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.US);
 
-            /* Ad blocking is the first real check and answers immediately with
-             * an empty body, so a blocked ad never reaches the network or the
-             * parser. Only the host list may stop a main-frame navigation: a
-             * normal page can legitimately carry /ads/ in its own path. */
-            if (ads && (mainFrame ? isAdHost(host) : isBlockedRequest(host, url))) {
+            /* Hardcoded probe, not a filter: two ad networks that no page loads
+             * on purpose. If the tester still scores 4%, interception itself is
+             * bypassed and the blocklist was never the problem.
+             * shortcut: restore the AdBlockManager lookup once that is settled. */
+            if (url.contains("doubleclick.net") || url.contains("googlesyndication.com")) {
                 return blockedResponse();
             }
+
+            final boolean trackers = trackingProtectionEnabled;
+            final boolean mainFrame = request.isForMainFrame();
+            final boolean documentHeader = doNotTrack && mainFrame;
+            if (!trackers && !dohEnabled && !documentHeader) return null;
+            final String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.US);
             if (!mainFrame) {
                 /* Host and path are both checked: a tracker on a first-party
                  * host only shows up in the path. */

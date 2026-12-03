@@ -78,7 +78,7 @@ public class VideoPlayerActivity extends Activity {
     private final Player.Listener errorListener = new Player.Listener() {
         @Override
         public void onPlayerError(PlaybackException error) {
-            showError();
+            showError(error);
         }
     };
 
@@ -438,14 +438,21 @@ public class VideoPlayerActivity extends Activity {
         if (player != null) attach(player);
     }
 
-    private void showError() {
+    private void showError(PlaybackException error) {
         if (root == null || isFinishing()) return;
         if (spinner != null) spinner.setVisibility(View.GONE);
         if (controls != null) controls.setVisibility(View.GONE);
         if (playButton != null) playButton.setVisibility(View.GONE);
-        Toast.makeText(this, "Format not supported. Try downloading instead.", Toast.LENGTH_LONG).show();
+        /* The exact reason: a dead URL and an unsupported codec both end as a
+         * black screen otherwise, with nothing to act on. */
+        String reason = error == null
+            ? "unknown error"
+            : error.getErrorCodeName()
+                + (error.getMessage() == null ? "" : ": " + error.getMessage());
+        Log.e(TAG, "Player error: " + reason, error);
+        Toast.makeText(this, "Source error: " + reason, Toast.LENGTH_LONG).show();
         TextView message = new TextView(this);
-        message.setText("Format not supported.\nTry downloading it instead.");
+        message.setText("Could not play this source.\n" + reason);
         message.setTextColor(Color.parseColor("#a1a1aa"));
         message.setTextSize(14f);
         message.setGravity(Gravity.CENTER);

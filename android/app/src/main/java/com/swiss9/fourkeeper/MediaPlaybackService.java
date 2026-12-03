@@ -283,9 +283,17 @@ public class MediaPlaybackService extends Service {
         return style;
     }
 
-    /* Brings the app forward rather than opening a player with no URL. */
+    /* Back to the player that owns this sound, or to the app when the player
+     * holds nothing: a player activity with no URL is a black screen. */
     private PendingIntent openApp() {
-        Intent intent = new Intent(this, MainActivity.class);
+        String url = player == null ? "" : currentMediaId(player);
+        Intent intent;
+        if (url.startsWith("http")) {
+            intent = new Intent(this, VideoPlayerActivity.class);
+            intent.putExtra(VideoPlayerActivity.EXTRA_URL, url);
+        } else {
+            intent = new Intent(this, MainActivity.class);
+        }
         intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_NEW_TASK);
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;

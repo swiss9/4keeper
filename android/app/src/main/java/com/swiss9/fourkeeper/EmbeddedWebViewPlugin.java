@@ -627,6 +627,17 @@ public class EmbeddedWebViewPlugin extends Plugin {
         cookiesMode = prefs.getString("cookiesMode", "all");
 
         adBlockManager = new AdBlockManager(getContext(), getContext().getFilesDir());
+        /* A resource served from the WebView cache never reaches the request
+         * interceptor, so a cached ad replays even with the lists loaded. */
+        if (adBlockEnabled) {
+            try {
+                WebView probe = new WebView(getContext());
+                probe.clearCache(true);
+                probe.destroy();
+            } catch (Exception error) {
+                Log.w(TAG, "Could not clear the WebView cache", error);
+            }
+        }
         downloadExecutor = Executors.newFixedThreadPool(4);
         probeExecutor = Executors.newSingleThreadExecutor();
         ytdlpExecutor = Executors.newSingleThreadExecutor();
@@ -1119,9 +1130,13 @@ public class EmbeddedWebViewPlugin extends Plugin {
             toast("The app is not in the foreground.");
             return;
         }
-        /* Temporary: an empty sniffer URL still opens the player so the launch
-         * path can be proven. shortcut: drop this once the sniffer resolves. */
-        final String target = url == null || url.isEmpty() ? PLAYER_FALLBACK_URL : url;
+        /* A page URL handed to the player plays nothing, so an empty resolve is
+         * reported instead of silently starting a demo clip. */
+        if (url == null || url.isEmpty()) {
+            toast("No stream found for this page.");
+            return;
+        }
+        final String target = url;
         final String resolved = kind == null ? "" : kind;
         activity.runOnUiThread(() -> {
             Intent intent = new Intent(activity, VideoPlayerActivity.class);
@@ -1150,6 +1165,25 @@ public class EmbeddedWebViewPlugin extends Plugin {
         }
         executor.execute(() -> {
             String stream = null;
+            /* NewPipeExtractor first: it answers with a direct stream URL for the
+             * sites it knows, and yt-dlp's YouTube client is the part that broke. */
+            if (NewPipeDownloader.isSupported(page)) {
+                String direct = NewPipeDownloader.playUrl(page);
+                if (direct == null) {
+                    try {
+                        NewPipeDownloader.extractStreams(page);
+                        direct = NewPipeDownloader.playUrl(page);
+                    } catch (Exception error) {
+                        Log.w(TAG, "NewPipe play extraction failed: " + page, error);
+                    }
+                }
+                if (direct != null) {
+                    Log.d(TAG, "NewPipe player url: " + direct);
+                    openPlayer(direct, "video");
+                    return;
+                }
+                Log.d(TAG, "NewPipe has no muxed stream for " + page + ", using yt-dlp");
+            }
             try {
                 toast("Extracting stream\u2026");
                 Log.d(TAG, "yt-dlp -g -f \"best[ext=mp4]/best\" " + page);
@@ -1157,7 +1191,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 YoutubeDLRequest request = new YoutubeDLRequest(page);
                 request.addOption("--no-playlist");
                 request.addOption("--no-check-certificate");
-                addYoutubeWorkarounds(request);
+                addYtdlpWorkarounds(request);
                 request.addOption("-f", "best[ext=mp4]/best");
                 File cookies = youtubeCookiesFile();
                 if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
@@ -1687,11 +1721,10 @@ public class EmbeddedWebViewPlugin extends Plugin {
             if (uri == null) return null;
             final String url = uri.toString();
 
-            /* Hardcoded probe, not a filter: two ad networks that no page loads
-             * on purpose. If the tester still scores 4%, interception itself is
-             * bypassed and the blocklist was never the problem.
-             * shortcut: restore the AdBlockManager lookup once that is settled. */
-            if (url.contains("doubleclick.net") || url.contains("googlesyndication.com")) {
+            /* Hardcoded networks were only a probe while the list lookup was
+             * unreachable from here; the real host set is checked below. */
+            final String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.US);
+            if (adBlockEnabled && isBlockedRequest(host, url)) {
                 return blockedResponse();
             }
 
@@ -1699,7 +1732,6 @@ public class EmbeddedWebViewPlugin extends Plugin {
             final boolean mainFrame = request.isForMainFrame();
             final boolean documentHeader = doNotTrack && mainFrame;
             if (!trackers && !dohEnabled && !documentHeader) return null;
-            final String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.US);
             if (!mainFrame) {
                 /* Host and path are both checked: a tracker on a first-party
                  * host only shows up in the path. */
@@ -3465,6 +3497,68 @@ public class EmbeddedWebViewPlugin extends Plugin {
     }
 
     /**
+     * Compares the extractor compiled into this APK with the newest GitHub
+     * release. Sites change their APIs constantly, so an outdated extractor is
+     * the usual reason a page that worked last week stops extracting.
+     */
+    @PluginMethod
+    public void checkNewPipeUpdate(PluginCall call) {
+        ExecutorService executor = ytdlpExecutor;
+        if (executor == null) {
+            call.reject("The downloader is not ready yet.");
+            return;
+        }
+        executor.execute(() -> {
+            try {
+                Request request = new Request.Builder()
+                    .url("https://api.github.com/repos/TeamNewPipe/NewPipeExtractor/releases/latest")
+                    .header("Accept", "application/vnd.github+json")
+                    .build();
+                String tag;
+                try (Response response = proxyClient.newCall(request).execute()) {
+                    ResponseBody body = response.body();
+                    if (!response.isSuccessful() || body == null) {
+                        call.reject("GitHub answered " + response.code() + ".");
+                        return;
+                    }
+                    tag = new JSONObject(body.string()).optString("tag_name", "");
+                }
+                Log.d(TAG, "NewPipe update check: local " + NewPipeDownloader.VERSION + " remote " + tag);
+                JSObject result = new JSObject();
+                result.put("currentVersion", NewPipeDownloader.VERSION);
+                result.put("latestVersion", tag);
+                result.put("updateAvailable", isNewerVersion(tag, NewPipeDownloader.VERSION));
+                call.resolve(result);
+            } catch (Exception error) {
+                Log.e(TAG, "NewPipe update check failed", error);
+                call.reject("Could not reach GitHub. Check your connection.");
+            }
+        });
+    }
+
+    /* "v0.27.10" is newer than "v0.27.1": the numbers are compared, not the text. */
+    private static boolean isNewerVersion(String remote, String local) {
+        String[] remoteParts = remote.replaceAll("^[vV]", "").split("\\.");
+        String[] localParts = local.replaceAll("^[vV]", "").split("\\.");
+        int length = Math.max(remoteParts.length, localParts.length);
+        for (int i = 0; i < length; i++) {
+            int newer = numberAt(remoteParts, i);
+            int current = numberAt(localParts, i);
+            if (newer != current) return newer > current;
+        }
+        return false;
+    }
+
+    private static int numberAt(String[] parts, int index) {
+        if (index >= parts.length) return 0;
+        try {
+            return Integer.parseInt(parts[index].trim());
+        } catch (NumberFormatException error) {
+            return 0;
+        }
+    }
+
+    /**
      * Downloads a page with yt-dlp. Sites like YouTube, X, Instagram and TikTok
      * build their media inside their own player, so there is no stream URL to
      * sniff: yt-dlp picks the best video+audio pair and ffmpeg merges them.
@@ -3484,6 +3578,17 @@ public class EmbeddedWebViewPlugin extends Plugin {
          * plain Download takes the best video+audio pair yt-dlp can merge. */
         final String format = formatId == null || formatId.trim().isEmpty()
             ? "bestvideo+bestaudio/best" : formatId;
+        /* A NewPipe pick is already a finished stream URL: no extraction and no
+         * merge, the multi-thread downloader fetches it as it is. */
+        JSONObject pick = NewPipeDownloader.pick(url, formatId);
+        if (pick != null) {
+            String name = customName != null && !customName.trim().isEmpty() ? customName : title;
+            String clean = cleanFileName(name);
+            if (clean.isEmpty()) clean = "video";
+            return startNativeDownload(pick.optString("url", ""),
+                clean + "." + pick.optString("ext", "mp4"),
+                pick.optString("mime", ""), "", sourceTabId);
+        }
         File dir = MainActivity.downloadFolder(getContext());
         if (!dir.exists() && !dir.mkdirs()) {
             toast("Could not create the download folder.");
@@ -3550,7 +3655,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 request.addOption("-o", new File(job, safeYtdlpName(customName) + ".%(ext)s").getAbsolutePath());
                 /* One tap on a watch page must not queue its whole playlist. */
                 request.addOption("--no-playlist");
-                addYoutubeWorkarounds(request);
+                addYtdlpWorkarounds(request);
                 /* --print implies --quiet and --simulate: --no-simulate keeps the
                  * download and --progress keeps the percentage lines the row needs. */
                 request.addOption("--no-simulate");
@@ -3649,13 +3754,19 @@ public class EmbeddedWebViewPlugin extends Plugin {
     /* The name the sheet asked for, with the characters no filesystem accepts
      * replaced. An empty pick keeps yt-dlp's own %(title)s template. */
     private static String safeYtdlpName(String name) {
-        if (name == null) return "%(title)s";
-        String clean = name.replaceAll("[\\\\/:*?\"<>|\\r\\n\\t]", " ").trim();
+        String clean = cleanFileName(name);
         if (clean.isEmpty()) return "%(title)s";
-        if (clean.length() > 90) clean = clean.substring(0, 90).trim();
         /* A bare % is read as an output-template field ("100% real" made yt-dlp
          * abort), so a user name escapes every percent before it reaches -o. */
         return clean.replace("%", "%%");
+    }
+
+    /* A plain filename: no % escaping, because it is never a template. */
+    private static String cleanFileName(String name) {
+        if (name == null) return "";
+        String clean = name.replaceAll("[\\\\/:*?\"<>|\\r\\n\\t]", " ").trim();
+        if (clean.length() > 90) clean = clean.substring(0, 90).trim();
+        return clean;
     }
 
     /* The failure the user has to see: yt-dlp's own stderr text, untruncated, so
@@ -3684,15 +3795,11 @@ public class EmbeddedWebViewPlugin extends Plugin {
         return file.isFile() && file.length() > 0 ? file : null;
     }
 
-    /* With cookies the default web client is used untouched, because forcing a
-     * client id is what made YouTube answer 429. Without cookies the web client
-     * hides every format behind a PO token, so the extractor is told to list
-     * the formats anyway. The certificate check is skipped because some Android
-     * network stacks reject the extractor's chain. */
-    private void addYoutubeWorkarounds(YoutubeDLRequest request) {
-        if (youtubeCookiesFile() == null) {
-            request.addOption("--extractor-args", "youtube:formats=missing_pot");
-        }
+    /* YouTube is NewPipeDownloader's job now, so no --extractor-args are sent
+     * here any more: they only applied to the yt-dlp YouTube client. The
+     * certificate check stays off because some Android network stacks reject
+     * the extractor's chain. */
+    private void addYtdlpWorkarounds(YoutubeDLRequest request) {
         request.addOption("--no-check-certificate");
     }
 
@@ -3706,27 +3813,12 @@ public class EmbeddedWebViewPlugin extends Plugin {
             return;
         }
         executor.execute(() -> {
-            JSArray formats = new JSArray();
-            String error = null;
-            try {
-                ensureYtdlp();
-                YoutubeDLRequest request = new YoutubeDLRequest(url);
-                request.addOption("--no-playlist");
-                request.addOption("--no-warnings");
-                addYoutubeWorkarounds(request);
-                File cookies = youtubeCookiesFile();
-                if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
-                request.addOption("--print", YTDLP_FORMAT_TEMPLATE);
-                YoutubeDLResponse response = YoutubeDL.getInstance().execute(request, null, null);
-                if (response.getExitCode() == 0) formats = parseYtdlpFormats(response.getOut());
-                else error = firstLine(response.getErr());
-            } catch (Exception failure) {
-                error = failure.getMessage() == null ? "unknown error" : failure.getMessage();
-            }
+            JSArray formats = newPipeFormats(url);
+            if (formats.length() == 0) formats = ytdlpFormats(url);
             if (formats.length() == 0) {
                 /* Nothing to choose from: fall back to the old best-effort pick
                  * instead of an error the user cannot act on. */
-                Log.d(TAG, "yt-dlp formats failed: " + url + " " + error);
+                Log.d(TAG, "No formats for " + url);
                 startYtdlpDownload(url, sourceTabId, title, "bestvideo+bestaudio/best", null);
                 return;
             }
@@ -3738,6 +3830,37 @@ public class EmbeddedWebViewPlugin extends Plugin {
             ytdlpFormatsJson = data.toString();
             notifyListeners("ytdlpFormatsFound", data);
         });
+    }
+
+    /* NewPipe's formats, or an empty list when it cannot serve this page. */
+    private JSArray newPipeFormats(String url) {
+        if (!NewPipeDownloader.isSupported(url)) return new JSArray();
+        try {
+            return new JSArray(NewPipeDownloader.extractStreams(url).toString());
+        } catch (Exception error) {
+            Log.w(TAG, "NewPipe extraction failed: " + url, error);
+            return new JSArray();
+        }
+    }
+
+    /* The yt-dlp format table, or an empty list when the site refused. */
+    private JSArray ytdlpFormats(String url) {
+        try {
+            ensureYtdlp();
+            YoutubeDLRequest request = new YoutubeDLRequest(url);
+            request.addOption("--no-playlist");
+            request.addOption("--no-warnings");
+            addYtdlpWorkarounds(request);
+            File cookies = youtubeCookiesFile();
+            if (cookies != null) request.addOption("--cookies", cookies.getAbsolutePath());
+            request.addOption("--print", YTDLP_FORMAT_TEMPLATE);
+            YoutubeDLResponse response = YoutubeDL.getInstance().execute(request, null, null);
+            if (response.getExitCode() == 0) return parseYtdlpFormats(response.getOut());
+            Log.d(TAG, "yt-dlp formats failed: " + url + " " + firstLine(response.getErr()));
+        } catch (Exception failure) {
+            Log.d(TAG, "yt-dlp formats failed: " + url + " " + failure.getMessage());
+        }
+        return new JSArray();
     }
 
     /* "NA" is what yt-dlp prints for an unknown size or codec, and an error line
@@ -3888,17 +4011,17 @@ public class EmbeddedWebViewPlugin extends Plugin {
      * Android's DownloadManager, so the "Connections per file" setting (1, 4,
      * 8 or 16 ranged connections) is actually used.
      */
-    private boolean startNativeDownload(String url, String filename, String mime, String userAgent, int sourceTabId) {
+    /* Returns the new record's id, or -1 when nothing could be queued. */
+    private long startNativeDownload(String url, String filename, String mime, String userAgent, int sourceTabId) {
         /* A watch page has no stream of its own, so the plain downloader would
          * save the HTML player as a video. yt-dlp extracts the real file. */
         if (isYtdlpPage(url)) {
-            startYtdlpDownload(url, sourceTabId, filename, "bestvideo+bestaudio/best", null);
-            return true;
+            return startYtdlpDownload(url, sourceTabId, filename, "bestvideo+bestaudio/best", null);
         }
         File dir = MainActivity.downloadFolder(getContext());
         if (!dir.exists() && !dir.mkdirs()) {
             toast("Could not create the download folder.");
-            return false;
+            return -1L;
         }
         /* A redownload of a file that is still on disk writes "name (1).ext"
          * instead of truncating the copy the old record points at. */
@@ -3925,7 +4048,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             addDownloadRecord(record);
         } catch (Exception error) {
             toast("Could not start the download.");
-            return false;
+            return -1L;
         }
 
         JSObject started = new JSObject();
@@ -3947,7 +4070,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         downloader.setSpeedLimitKb(speedLimitKb);
         downloader.bindState(id, downloadStateFile);
         scheduleNativeDownload(id, target, name, resolvedMime, url, sourceTabId, downloader);
-        return true;
+        return id;
     }
 
     /** Keeps the download record and the list in step with the engine. */
@@ -4779,7 +4902,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         }
         String filename = record.optString("filename", "");
         String mime = record.optString("mime", "");
-        if (!startNativeDownload(url, filename, mime, "", activeTabId)) {
+        if (startNativeDownload(url, filename, mime, "", activeTabId) < 0) {
             call.reject("Could not restart this download.");
             return;
         }

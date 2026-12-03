@@ -4813,6 +4813,7 @@ function renderSettingsRoot() {
       settingSection('yt-dlp Core', `
         ${settingRowToggle('autoUpdateYtdlp', 'Auto-update extractors', 'Fetch the latest yt-dlp when the app starts')}
         ${settingRowAction('download', 'Check for Updates Now', 'Download the latest yt-dlp extractors', 'ytdlpUpdate')}
+        ${settingRowAction('shield', 'Check for NewPipe Updates', 'Compare the built-in YouTube extractor with the latest release', 'newpipeUpdate')}
       `) +
       settingSection('YouTube Authentication', `
         ${settingRowAction('copy', 'Paste from Clipboard', 'Save the cookies.txt copied on this device to yt-dlp', 'pasteCookies')}
@@ -4915,6 +4916,51 @@ async function updateAdBlockFilters(button) {
     }
     if (label) label.textContent = 'Update Filters';
   }
+}
+
+/* The extractor is compiled into the APK, so this reports whether a newer one
+ * exists instead of pretending it can be installed here. */
+async function checkNewPipeUpdate(button) {
+  if (button) {
+    button.disabled = true;
+    button.setAttribute('aria-busy', 'true');
+  }
+  try {
+    const result = await callPlugin('checkNewPipeUpdate');
+    if (result && result.updateAvailable) {
+      showNotice(
+        'Extractor update available',
+        'A new YouTube extractor (' + (result.latestVersion || 'newer') + ') is available. '
+          + 'Download the latest 4Keeper APK to update. This build has '
+          + (result.currentVersion || 'an older version') + '.'
+      );
+    } else {
+      toast('The extractor is up to date');
+    }
+  } catch (error) {
+    const message = error && error.message ? String(error.message) : '';
+    toast(message ? message.slice(0, 160) : 'Could not check for updates');
+  } finally {
+    if (button && button.isConnected) {
+      button.disabled = false;
+      button.removeAttribute('aria-busy');
+    }
+  }
+}
+
+function showNotice(title, message) {
+  const modal = $('notice-modal');
+  if (!modal) return;
+  const titleNode = $('noticeTitle');
+  const bodyNode = $('noticeBody');
+  if (titleNode) titleNode.textContent = title;
+  if (bodyNode) bodyNode.textContent = message;
+  modal.hidden = false;
+}
+
+function closeNotice() {
+  const modal = $('notice-modal');
+  if (modal) modal.hidden = true;
 }
 
 async function updateYtdlpCore(button) {
@@ -5152,6 +5198,9 @@ function handleSettingsAction(action) {
       break;
     case 'ytdlpUpdate':
       updateYtdlpCore(dom.settingsPage.querySelector('[data-action="ytdlpUpdate"]'));
+      break;
+    case 'newpipeUpdate':
+      checkNewPipeUpdate(dom.settingsPage.querySelector('[data-action="newpipeUpdate"]'));
       break;
     case 'pasteCookies':
       pasteCookies(dom.settingsPage.querySelector('[data-action="pasteCookies"]'));
@@ -5591,6 +5640,14 @@ function attachUiListeners() {
     });
   }
   if (dom.quickAddClose) dom.quickAddClose.addEventListener('click', closeQuickAdd);
+  const noticeClose = $('noticeClose');
+  if (noticeClose) noticeClose.addEventListener('click', closeNotice);
+  const noticeModal = $('notice-modal');
+  if (noticeModal) {
+    noticeModal.addEventListener('click', (event) => {
+      if (event.target === noticeModal) closeNotice();
+    });
+  }
   const cookieHelpClose = $('cookieHelpClose');
   if (cookieHelpClose) cookieHelpClose.addEventListener('click', closeCookieHelp);
   const cookieHelpModal = $('cookie-help-modal');
@@ -6341,7 +6398,13 @@ function attachNativeListeners() {
 /* ------------------------------------------------------------------- Back */
 
 function handleBack() {
-  /* The cookie tutorial sits above Settings, so Back closes it first. */
+  /* The notice and the cookie tutorial sit above Settings, so Back closes them
+   * first. */
+  const notice = $('notice-modal');
+  if (notice && !notice.hidden) {
+    closeNotice();
+    return true;
+  }
   const cookieHelp = $('cookie-help-modal');
   if (cookieHelp && !cookieHelp.hidden) {
     closeCookieHelp();

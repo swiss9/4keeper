@@ -165,7 +165,9 @@
      * owns the playback, so nothing native knows where the video is. */
     function reportProgress() {
       var video = biggestVideo();
-      if (!video || video.paused || !video.duration) return;
+      /* A live stream has an infinite duration, which would reach the
+       * notification as a nonsense clock. */
+      if (!video || video.paused || !video.duration || !isFinite(video.duration)) return;
       try {
         window.FourKeeperHost.mediaProgress(
           video.currentTime * 1000, video.duration * 1000, true, pageTitle(), tk);

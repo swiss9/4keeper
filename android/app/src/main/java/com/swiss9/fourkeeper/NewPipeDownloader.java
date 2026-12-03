@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -48,6 +49,12 @@ public final class NewPipeDownloader {
         + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
 
     private static final OkHttpClient HTTP = new OkHttpClient();
+    /* Size probes are one HEAD per row and must not add to the sheet's wait:
+     * four seconds is enough for a stream server, then the row shows no size. */
+    private static final OkHttpClient SIZE_HTTP = HTTP.newBuilder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .build();
 
     /** format id -> the pick that produced it (direct URL, mime, ext). */
     private static final Map<String, JSONObject> PICKS = new ConcurrentHashMap<>();
@@ -55,6 +62,12 @@ public final class NewPipeDownloader {
     private static final Map<String, JSONObject> BEST = new ConcurrentHashMap<>();
     /** page URL -> a muxed stream ExoPlayer can play with sound. */
     private static final Map<String, String> PLAYABLE = new ConcurrentHashMap<>();
+    /** page URL -> its highest-abr audio stream, to pair with a video-only pick. */
+    private static final Map<String, JSONObject> AUDIO = new ConcurrentHashMap<>();
+    /** page URL -> every audio stream, so a container can pick a fitting one. */
+    private static final Map<String, JSONArray> AUDIOS = new ConcurrentHashMap<>();
+    /** stream URL -> the size its server reported; never probed twice. */
+    private static final Map<String, Long> SIZES = new ConcurrentHashMap<>();
 
     private static volatile boolean ready;
 
@@ -116,12 +129,25 @@ public final class NewPipeDownloader {
                 bestMuxed = pick;
             }
         }
+        JSONObject bestAudio = null;
+        int bestAbr = -1;
+        JSONArray audios = new JSONArray();
         for (AudioStream stream : info.getAudioStreams()) {
             JSONObject pick = describe("np" + index++, stream.getUrl(), stream.getContent(),
                 "audio only", false, true,
                 stream.getFormat() == null ? "audio" : stream.getFormat().name(),
                 stream.getAverageBitrate());
-            if (pick != null) formats.put(pick);
+            if (pick == null) continue;
+            formats.put(pick);
+            audios.put(pick);
+            if (stream.getAverageBitrate() > bestAbr) {
+                bestAbr = stream.getAverageBitrate();
+                bestAudio = pick;
+            }
+        }
+        if (bestAudio != null) {
+            AUDIO.put(url, bestAudio);
+            AUDIOS.put(url, audios);
         }
 
         JSONObject best = bestMuxed != null ? bestMuxed : bestAny;
@@ -150,6 +176,42 @@ public final class NewPipeDownloader {
         return url == null || url.isEmpty() ? null : url;
     }
 
+    /**
+     * The highest-abr audio stream of the page, or null when it has none. A
+     * video-only pick has to be paired with this before it is saved, otherwise
+     * the file lands silent.
+     */
+    public static String bestAudioUrl(String pageUrl) {
+        JSONObject audio = pageUrl == null ? null : AUDIO.get(pageUrl);
+        return audio == null ? null : audio.optString("url", "");
+    }
+
+    /**
+     * The audio that fits {@code container} best ("mp4" or "webm"), highest abr
+     * first, falling back to the overall best. Two streams can only be muxed
+     * into one file when they share a container, so the caller asks for the
+     * container its video track needs.
+     */
+    public static String bestAudioUrl(String pageUrl, String container) {
+        JSONArray audios = pageUrl == null ? null : AUDIOS.get(pageUrl);
+        JSONObject chosen = null;
+        if (audios != null && container != null) {
+            for (int i = 0; i < audios.length(); i++) {
+                JSONObject audio = audios.optJSONObject(i);
+                if (audio == null || !fitsContainer(container, audio.optString("ext"))) continue;
+                if (chosen == null || audio.optInt("abr") > chosen.optInt("abr")) chosen = audio;
+            }
+        }
+        if (chosen == null) chosen = pageUrl == null ? null : AUDIO.get(pageUrl);
+        return chosen == null ? null : chosen.optString("url", "");
+    }
+
+    /* AAC rides in an MP4 container as .m4a, Opus in a WebM one as .webm/.ogg. */
+    private static boolean fitsContainer(String container, String audioExt) {
+        if ("mp4".equals(container)) return "m4a".equals(audioExt) || "mp4".equals(audioExt);
+        return "webm".equals(audioExt) || "ogg".equals(audioExt);
+    }
+
     /* One format row, with the direct URL kept aside for the download that
      * follows the picker. */
     private static JSONObject describe(String id, String url, String mime, String resolution,
@@ -163,7 +225,7 @@ public final class NewPipeDownloader {
             format.put("id", id);
             format.put("ext", extOf(type));
             format.put("resolution", resolution == null ? "" : resolution);
-            format.put("size", 0);
+            format.put("size", sizeOf(url));
             format.put("video", video);
             format.put("audio", audio);
             format.put("vcodec", video ? name : "none");
@@ -189,6 +251,51 @@ public final class NewPipeDownloader {
             return end == 0 ? 0 : Integer.parseInt(resolution.substring(0, end));
         } catch (NumberFormatException error) {
             return 0;
+        }
+    }
+
+    /**
+     * The size the sheet shows for a row. Cached per stream URL so a reopened
+     * picker costs no request; runs on the extractor's worker thread only.
+     */
+    private static long sizeOf(String url) {
+        Long cached = SIZES.get(url);
+        if (cached != null) return cached;
+        long size = probeSize(url);
+        if (size > 0) SIZES.put(url, size);
+        return size < 0 ? 0 : size;
+    }
+
+    /* HEAD first; stream servers that refuse it (403/404) still answer a one
+     * byte ranged GET, whose Content-Range carries the total. */
+    private static long probeSize(String url) {
+        okhttp3.Request head = new okhttp3.Request.Builder().url(url)
+            .head().header("User-Agent", USER_AGENT).build();
+        try (okhttp3.Response response = SIZE_HTTP.newCall(head).execute()) {
+            if (response.isSuccessful()) {
+                long size = parseLong(response.header("Content-Length"));
+                if (size > 0) return size;
+            }
+        } catch (Exception ignored) {
+        }
+        okhttp3.Request ranged = new okhttp3.Request.Builder().url(url)
+            .header("Range", "bytes=0-0").header("User-Agent", USER_AGENT).build();
+        try (okhttp3.Response response = SIZE_HTTP.newCall(ranged).execute()) {
+            String range = response.header("Content-Range");
+            int slash = range == null ? -1 : range.indexOf('/');
+            /* "bytes 0-0/1234" — "*" means the server kept the size to itself. */
+            return slash < 0 ? -1L : parseLong(range.substring(slash + 1));
+        } catch (Exception noSize) {
+            return -1L;
+        }
+    }
+
+    private static long parseLong(String value) {
+        if (value == null) return -1L;
+        try {
+            return Long.parseLong(value.trim());
+        } catch (NumberFormatException error) {
+            return -1L;
         }
     }
 

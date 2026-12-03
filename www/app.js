@@ -2345,9 +2345,10 @@ function dashboardRowMarkup(item) {
   const showProgress = group !== 'finished' && Number(item.totalBytes) > 0;
   const running = group === 'downloading';
   const paused = isPaused(item);
-  /* yt-dlp is a single child process: there is nothing to pause, so a running
-   * row offers Cancel instead. A multi-thread download keeps Pause. */
-  const cancellable = running && item.engine === 'ytdlp';
+  /* yt-dlp is a single child process and a muxed row is two downloads plus a
+   * merge: there is nothing to pause, so a running row offers Cancel instead.
+   * A plain multi-thread download keeps Pause. */
+  const cancellable = running && (item.engine === 'ytdlp' || item.engine === 'muxed');
   const id = escapeHtml(item.id);
   return `
     <div class="dl-row" id="dl-row-${id}" data-download-id="${id}" data-dl-group="${group}" data-dl-paused="${paused ? '1' : '0'}"${canOpen ? ` data-dashboard-open="${id}"` : ''}>

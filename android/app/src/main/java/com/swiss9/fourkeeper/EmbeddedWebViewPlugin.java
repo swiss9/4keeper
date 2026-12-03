@@ -19,6 +19,10 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.media.AudioManager;
+import android.media.MediaCodec;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.media.MediaMuxer;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -102,6 +106,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.FileOutputStream;
+import java.nio.ByteBuffer;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.ArrayList;
@@ -113,6 +118,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -3314,6 +3320,11 @@ public class EmbeddedWebViewPlugin extends Plugin {
     private void enqueueDownload(String url, String userAgent, String contentDisposition, String mimeType, int sourceTabId) {
         try {
             String filename = android.webkit.URLUtil.guessFileName(url, contentDisposition, mimeType);
+            /* googlevideo links carry no file name, and URLUtil answers the bare
+             * word "unknown" for them: give the file a usable name instead. */
+            if (filename == null || filename.isEmpty() || "unknown".equalsIgnoreCase(filename)) {
+                filename = "video-" + System.currentTimeMillis() + "." + extensionFor(mimeType);
+            }
             String mime = mimeType == null ? "" : mimeType;
 
             if (askDownloadLocation && createDocumentLauncher != null && pendingDownload == null) {
@@ -3433,6 +3444,19 @@ public class EmbeddedWebViewPlugin extends Plugin {
             if (connection != null) connection.disconnect();
         }
         return 0L;
+    }
+
+    /* The extension a name should carry when the URL has none of its own. */
+    private static String extensionFor(String mime) {
+        String type = mime == null ? "" : mime.toLowerCase(Locale.US);
+        if (type.contains("webm")) return "webm";
+        if (type.contains("mp4") || type.contains("m4v")) return "mp4";
+        if (type.contains("mpeg") || type.contains("mp3")) return "mp3";
+        if (type.contains("m4a") || type.contains("aac")) return "m4a";
+        if (type.contains("ogg") || type.contains("opus")) return "ogg";
+        if (type.startsWith("audio/")) return "m4a";
+        if (type.startsWith("video/")) return "mp4";
+        return "bin";
     }
 
     /** Keeps a prompt filename harmless: no path separators, quotes or newlines. */
@@ -3724,6 +3748,11 @@ public class EmbeddedWebViewPlugin extends Plugin {
             String name = customName != null && !customName.trim().isEmpty() ? customName : title;
             String clean = cleanFileName(name);
             if (clean.isEmpty()) clean = "video";
+            /* A video-only pick is half a video: pair it with the page's audio
+             * and mux both, otherwise the saved file is silent. */
+            if (!pick.optBoolean("audio", true)) {
+                return startMuxedDownload(url, pick, clean, sourceTabId);
+            }
             return startNativeDownload(pick.optString("url", ""),
                 clean + "." + pick.optString("ext", "mp4"),
                 pick.optString("mime", ""), "", sourceTabId);
@@ -4148,6 +4177,227 @@ public class EmbeddedWebViewPlugin extends Plugin {
     }
 
     /**
+     * A NewPipe pick marked "audio": false is a video-only stream, so saving it
+     * alone writes a silent file. This fetches the page's best audio stream too,
+     * keeps both parts in the cache, and muxes them into the one file the record
+     * points at. The merge runs on the NewPipe worker, never on the UI thread.
+     */
+    private long startMuxedDownload(String pageUrl, JSONObject videoPick, String name, int sourceTabId) {
+        ExecutorService executor = ytdlpExecutor;
+        if (executor == null) {
+            toast("The downloader is not ready yet.");
+            return -1L;
+        }
+        String videoUrl = videoPick.optString("url", "");
+        /* The container follows the video track: both tracks have to share one,
+         * and the audio pick below is chosen to fit it. */
+        String ext = "webm".equals(videoPick.optString("ext", "")) ? "webm" : "mp4";
+        String audioUrl = NewPipeDownloader.bestAudioUrl(pageUrl, ext);
+        if (audioUrl == null || audioUrl.isEmpty()) {
+            return startNativeDownload(videoUrl, name + " (no audio)." + ext,
+                videoPick.optString("mime", ""), "", sourceTabId);
+        }
+        File dir = MainActivity.downloadFolder(getContext());
+        if (!dir.exists() && !dir.mkdirs()) {
+            toast("Could not create the download folder.");
+            return -1L;
+        }
+        File target = uniqueDownloadFile(dir, name + "." + ext);
+        final long id = System.currentTimeMillis() * 1000L + (long) (Math.random() * 1000);
+        try {
+            JSONObject record = new JSONObject();
+            record.put("id", id);
+            record.put("filename", target.getName());
+            record.put("url", pageUrl);
+            record.put("mime", "webm".equals(ext) ? "video/webm" : "video/mp4");
+            record.put("engine", "muxed");
+            record.put("timestamp", System.currentTimeMillis());
+            record.put("tabId", sourceTabId);
+            record.put("custom", true);
+            record.put("status", "running");
+            record.put("bytes", 0);
+            record.put("totalBytes", 0);
+            record.put("connections", connectionsPerFile);
+            record.put("uri", Uri.fromFile(target).toString());
+            addDownloadRecord(record);
+        } catch (Exception error) {
+            toast("Could not start the download.");
+            return -1L;
+        }
+
+        JSObject started = new JSObject();
+        started.put("id", id);
+        started.put("filename", target.getName());
+        started.put("url", pageUrl);
+        started.put("tabId", sourceTabId);
+        notifyListeners("downloadStarted", started);
+
+        executor.execute(() -> runMuxedDownload(id, videoUrl, audioUrl, ext, name, target));
+        return id;
+    }
+
+    private void runMuxedDownload(long id, String videoUrl, String audioUrl, String ext,
+                                  String name, File target) {
+        File job = new File(getContext().getCacheDir(), "4k-mux-" + id);
+        File videoPart = new File(job, "video." + ext);
+        File audioPart = new File(job, "audio.bin");
+        final AtomicLong videoBytes = new AtomicLong(0L);
+        final AtomicLong videoTotal = new AtomicLong(0L);
+        /* One bar for both parts: the audio bytes are added to the video's. */
+        MultiThreadDownloader.Listener listener = (bytes, total) -> {
+            long done = videoBytes.get() + bytes;
+            long all = videoTotal.get() + Math.max(total, 0);
+            updateCustomRecord(id, "running", done, all);
+            notifyDownloadProgress(id, done, all, "running");
+        };
+        MultiThreadDownloader video = new MultiThreadDownloader(
+            videoUrl, videoPart, connectionsPerFile, "", CookieManager.getInstance().getCookie(videoUrl),
+            listener);
+        MultiThreadDownloader audio = null;
+        try {
+            if (!job.isDirectory() && !job.mkdirs()) throw new IOException("No temp folder");
+            video.setSpeedLimitKb(speedLimitKb);
+            activeDownloaders.put(id, video);
+            video.download();
+            videoBytes.set(video.getDownloadedBytes());
+            videoTotal.set(Math.max(video.getTotalBytes(), videoBytes.get()));
+            activeDownloaders.remove(id);
+            if (video.isCancelled()) return;
+            audio = new MultiThreadDownloader(
+                audioUrl, audioPart, connectionsPerFile, "",
+                CookieManager.getInstance().getCookie(audioUrl), listener);
+            audio.setSpeedLimitKb(speedLimitKb);
+            activeDownloaders.put(id, audio);
+            audio.download();
+            if (audio.isCancelled()) return;
+            muxTracks(videoPart, audioPart, target);
+            long size = target.length();
+            updateCustomRecord(id, "successful", size, size, target);
+            notifyDownloadProgress(id, size, size, "successful");
+            Log.d(TAG, "Muxed download done: record=" + name + "." + ext
+                + " disk=" + target.getName() + " bytes=" + size);
+            if (downloadNotifications) toast("Downloaded " + target.getName());
+            JSObject data = new JSObject();
+            data.put("id", id);
+            data.put("filename", target.getName());
+            data.put("url", videoUrl);
+            runOnUi(() -> notifyListeners("downloadFinished", data));
+        } catch (Exception error) {
+            if (video.isCancelled() || (audio != null && audio.isCancelled())) return;
+            Log.w(TAG, "Mux failed, keeping the video track: " + target.getName(), error);
+            File kept = keepVideoOnly(videoPart, target, name, ext);
+            if (kept == null) {
+                updateCustomRecord(id, "failed", 0, 0, null,
+                    error.getMessage() == null ? "Merge failed" : error.getMessage());
+                notifyDownloadProgress(id, 0, 0, "failed");
+                toast("Download failed: " + target.getName());
+            } else {
+                long size = kept.length();
+                updateCustomRecord(id, "successful", size, size, kept);
+                notifyDownloadProgress(id, size, size, "successful");
+                Log.d(TAG, "Muxed download fallback: record=" + kept.getName()
+                    + " disk=" + kept.getName() + " bytes=" + size);
+                toast("Saved without audio: " + kept.getName());
+            }
+        } finally {
+            activeDownloaders.remove(id);
+            pausedDownloads.remove(id);
+            deleteTree(job);
+        }
+    }
+
+    /* A failed merge must not throw the download away: the video track alone is
+     * still a watchable file, and its name says it has no sound. */
+    private File keepVideoOnly(File videoPart, File target, String name, String ext) {
+        try {
+            if (target.exists() && !target.delete()) Log.d(TAG, "Stale mux file: " + target.getName());
+            File kept = uniqueDownloadFile(target.getParentFile(), name + " (no audio)." + ext);
+            copyFile(videoPart, kept);
+            return kept;
+        } catch (Exception error) {
+            Log.w(TAG, "Could not keep the video-only file", error);
+            return null;
+        }
+    }
+
+    /**
+     * Copies the video track of one file and the audio track of another into a
+     * single container. MediaMuxer remuxes the samples as they are, so nothing
+     * is re-encoded; a pair the container cannot hold throws and the caller
+     * falls back to the video-only file.
+     */
+    private static void muxTracks(File videoPart, File audioPart, File target) throws IOException {
+        MediaExtractor videoSource = new MediaExtractor();
+        MediaExtractor audioSource = new MediaExtractor();
+        MediaMuxer muxer = null;
+        try {
+            videoSource.setDataSource(videoPart.getAbsolutePath());
+            audioSource.setDataSource(audioPart.getAbsolutePath());
+            int videoTrack = firstTrack(videoSource, "video/");
+            int audioTrack = firstTrack(audioSource, "audio/");
+            if (videoTrack < 0 || audioTrack < 0) throw new IOException("No muxable track");
+            int container = target.getName().endsWith(".webm")
+                ? MediaMuxer.OutputFormat.MUXER_OUTPUT_WEBM
+                : MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4;
+            muxer = new MediaMuxer(target.getAbsolutePath(), container);
+            int videoOut = muxer.addTrack(videoSource.getTrackFormat(videoTrack));
+            int audioOut = muxer.addTrack(audioSource.getTrackFormat(audioTrack));
+            videoSource.selectTrack(videoTrack);
+            audioSource.selectTrack(audioTrack);
+            muxer.start();
+            ByteBuffer buffer = ByteBuffer.allocateDirect(8 * 1024 * 1024);
+            MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+            boolean videoDone = false;
+            boolean audioDone = false;
+            while (!videoDone || !audioDone) {
+                long videoTime = videoDone ? Long.MAX_VALUE : videoSource.getSampleTime();
+                long audioTime = audioDone ? Long.MAX_VALUE : audioSource.getSampleTime();
+                if (videoTime < 0) videoTime = Long.MAX_VALUE;
+                if (audioTime < 0) audioTime = Long.MAX_VALUE;
+                boolean takeVideo = !videoDone && (audioDone || videoTime <= audioTime);
+                MediaExtractor source = takeVideo ? videoSource : audioSource;
+                buffer.clear();
+                int size = source.readSampleData(buffer, 0);
+                if (size < 0) {
+                    if (takeVideo) videoDone = true;
+                    else audioDone = true;
+                    continue;
+                }
+                info.set(0, size, source.getSampleTime(), source.getSampleFlags());
+                muxer.writeSampleData(takeVideo ? videoOut : audioOut, buffer, info);
+                source.advance();
+            }
+            muxer.stop();
+        } finally {
+            if (muxer != null) {
+                try {
+                    muxer.release();
+                } catch (Exception ignored) {
+                }
+            }
+            videoSource.release();
+            audioSource.release();
+        }
+    }
+
+    private static int firstTrack(MediaExtractor extractor, String prefix) {
+        for (int i = 0; i < extractor.getTrackCount(); i++) {
+            String mime = extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME);
+            if (mime != null && mime.startsWith(prefix)) return i;
+        }
+        return -1;
+    }
+
+    private static void copyFile(File source, File destination) throws IOException {
+        try (InputStream in = new FileInputStream(source);
+             OutputStream out = new FileOutputStream(destination)) {
+            byte[] buffer = new byte[64 * 1024];
+            int read;
+            while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
+        }
+    }
+
+    /**
      * Routes a download through the native multi-threaded engine instead of
      * Android's DownloadManager, so the "Connections per file" setting (1, 4,
      * 8 or 16 ranged connections) is actually used.
@@ -4267,8 +4517,19 @@ public class EmbeddedWebViewPlugin extends Plugin {
             bytes = downloader.getDownloadedBytes();
             total = downloader.getTotalBytes();
             if (total <= 0) total = bytes;
+            /* The engine writes the name it was given, so a mismatch here means
+             * the record and the disk drifted apart: rename instead of listing a
+             * row that opens nothing. */
+            JSONObject record = findDownloadRecord(id);
+            String recordName = record == null ? "" : record.optString("filename", "");
+            if (!recordName.isEmpty() && !recordName.equals(target.getName()) && target.isFile()) {
+                File renamed = uniqueDownloadFile(target.getParentFile(), recordName);
+                if (target.renameTo(renamed)) target = renamed;
+            }
             updateCustomRecord(id, "successful", bytes, total);
             notifyDownloadProgress(id, bytes, total, "successful");
+            Log.d(TAG, "Download done: record=" + (recordName.isEmpty() ? filename : recordName)
+                + " disk=" + target.getName() + " bytes=" + bytes);
             if (downloadNotifications) toast("Downloaded " + filename);
 
             Uri fileUri = Uri.fromFile(target);

@@ -114,7 +114,7 @@ public class VideoPlayerActivity extends Activity {
                 Log.e(TAG, "ExoPlayer init failed", error);
                 Toast.makeText(VideoPlayerActivity.this,
                     "Player init failed: " + error, Toast.LENGTH_LONG).show();
-                showError();
+                showError(null);
             }
         }
 

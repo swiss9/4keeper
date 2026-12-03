@@ -2345,6 +2345,9 @@ function dashboardRowMarkup(item) {
   const showProgress = group !== 'finished' && Number(item.totalBytes) > 0;
   const running = group === 'downloading';
   const paused = isPaused(item);
+  /* yt-dlp is a single child process: there is nothing to pause, so a running
+   * row offers Cancel instead. A multi-thread download keeps Pause. */
+  const cancellable = running && item.engine === 'ytdlp';
   const id = escapeHtml(item.id);
   return `
     <div class="dl-row" id="dl-row-${id}" data-download-id="${id}" data-dl-group="${group}" data-dl-paused="${paused ? '1' : '0'}"${canOpen ? ` data-dashboard-open="${id}"` : ''}>
@@ -2372,9 +2375,11 @@ function dashboardRowMarkup(item) {
       <div class="dl-row-actions">
         ${
           running
-            ? paused
-              ? `<button class="dl-row-btn" type="button" data-dashboard-resume="${id}" aria-label="Resume download">${svgIcon('play', 'icon icon-xs')}</button>`
-              : `<button class="dl-row-btn" type="button" data-dashboard-pause="${id}" aria-label="Pause download">${svgIcon('pause', 'icon icon-xs')}</button>`
+            ? cancellable
+              ? `<button class="dl-row-btn" type="button" data-dashboard-cancel="${id}" aria-label="Cancel download">${svgIcon('close', 'icon icon-xs')}</button>`
+              : paused
+                ? `<button class="dl-row-btn" type="button" data-dashboard-resume="${id}" aria-label="Resume download">${svgIcon('play', 'icon icon-xs')}</button>`
+                : `<button class="dl-row-btn" type="button" data-dashboard-pause="${id}" aria-label="Pause download">${svgIcon('pause', 'icon icon-xs')}</button>`
             : ''
         }
         <button class="dl-row-btn" type="button" data-dashboard-menu="${id}" aria-label="More actions" aria-haspopup="dialog">${svgIcon('more', 'icon icon-xs')}</button>
@@ -5580,6 +5585,13 @@ function attachUiListeners() {
       const resumeButton = event.target.closest('[data-dashboard-resume]');
       if (resumeButton) {
         resumeDashboardDownload(Number(resumeButton.getAttribute('data-dashboard-resume')));
+        return;
+      }
+      const cancelButton = event.target.closest('[data-dashboard-cancel]');
+      if (cancelButton) {
+        /* Cancelling removes the record, which is also what kills the process. */
+        removeDownloadFile(Number(cancelButton.getAttribute('data-dashboard-cancel')))
+          .then(refreshDashboardDownloads);
         return;
       }
       const menuButton = event.target.closest('[data-dashboard-menu]');

@@ -1,6 +1,7 @@
 package com.swiss9.fourkeeper;
 
 import android.Manifest;
+import android.app.PictureInPictureParams;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -8,6 +9,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.util.Log;
+import android.util.Rational;
 
 import androidx.activity.EdgeToEdge;
 import androidx.activity.SystemBarStyle;
@@ -22,6 +24,29 @@ public class MainActivity extends BridgeActivity {
 
     private static final String TAG = "4Keeper";
     private static final String PUBLIC_FOLDER = "4Keeper";
+
+    /** Set by the page's own player through the browser plugin: a video is
+     * playing, so leaving the app goes to PiP instead of the home screen. */
+    public static volatile boolean webVideoPlaying;
+
+    /** Entered from the page's PiP button and from onUserLeaveHint. */
+    public void enterPip() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
+        if (isInPictureInPictureMode()) return;
+        try {
+            enterPictureInPictureMode(new PictureInPictureParams.Builder()
+                .setAspectRatio(new Rational(16, 9))
+                .build());
+        } catch (Exception error) {
+            Log.w(TAG, "Picture-in-picture refused", error);
+        }
+    }
+
+    @Override
+    protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (webVideoPlaying) enterPip();
+    }
 
     /**
      * Where every download goes: the public Download/4Keeper when Android lets

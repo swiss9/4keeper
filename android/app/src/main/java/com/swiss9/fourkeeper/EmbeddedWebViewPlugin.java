@@ -18,6 +18,7 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -33,6 +34,7 @@ import android.util.TypedValue;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
@@ -493,6 +495,26 @@ public class EmbeddedWebViewPlugin extends Plugin {
 
     private final Map<Integer, Tab> tabs = new LinkedHashMap<>();
     private int activeTabId = -1;
+
+    /* The playback service drives the page's own player through the one bridge
+     * instance; the active tab owns whatever is making the sound. */
+    private static volatile EmbeddedWebViewPlugin instance;
+
+    static void webMediaCommand(String command) {
+        EmbeddedWebViewPlugin plugin = instance;
+        if (plugin == null) return;
+        Activity activity = plugin.getActivity();
+        Tab tab = plugin.tabs.get(plugin.activeTabId);
+        if (activity == null || tab == null) return;
+        String js = "toggle".equals(command)
+            ? "(function(){var v=document.querySelector('video');if(!v)return;"
+                + "if(v.paused){v.play();}else{v.pause();}})()"
+            : "play".equals(command)
+                ? "(function(){var v=document.querySelector('video');if(v)v.play();})()"
+                : "(function(){var v=document.querySelector('video');if(v)v.pause();})()";
+        activity.runOnUiThread(() -> tab.view.evaluateJavascript(js, null));
+    }
+
     private int nextTabId = 1;
 
     private int boundsX = 0;
@@ -600,6 +622,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
 
     @Override
     public void load() {
+        instance = this;
         prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         webDarkMode = prefs.getBoolean("webDarkMode", false);
         javaScriptEnabled = prefs.getBoolean("javaScriptEnabled", true);
@@ -1086,16 +1109,106 @@ public class EmbeddedWebViewPlugin extends Plugin {
         public void playMedia(String url, String kind, String token) {
             if (!secretToken.equals(token)) return;
             if (url == null || url.isEmpty()) return;
+            /* Strict routing: only a direct stream or a local file reaches
+             * ExoPlayer; a page URL belongs to the WebView's own player. */
+            boolean direct = mediaKind(url) != null
+                || url.startsWith("file:") || url.startsWith("content:")
+                || "video".equals(kind) || "audio".equals(kind)
+                || "hls".equals(kind) || "dash".equals(kind);
+            if (!direct || isComplexSite(url)) {
+                toast("Playing in WebView");
+                return;
+            }
             openPlayer(url, kind);
         }
 
-        /* A watch page has no stream of its own, so Play resolves the progressive
-         * URL with yt-dlp first and hands it to the same player. */
+        /* Only a direct stream or a local file reaches ExoPlayer. */
         @JavascriptInterface
         public void playYtdlp(String url, String token) {
             if (!secretToken.equals(token)) return;
             if (url == null || url.isEmpty()) return;
+            if (isComplexSite(url)) {
+                toast("Playing in WebView");
+                return;
+            }
             playYtdlpPage(url);
+        }
+
+        /* Left half of the player gesture: 0..1, or -1 to hand brightness back
+         * to the system setting. */
+        @JavascriptInterface
+        public void setBrightness(float value, String token) {
+            if (!secretToken.equals(token)) return;
+            Activity activity = getActivity();
+            if (activity == null) return;
+            final float level = value < 0 ? -1f : Math.max(0.02f, Math.min(1f, value));
+            activity.runOnUiThread(() -> {
+                try {
+                    WindowManager.LayoutParams params = activity.getWindow().getAttributes();
+                    params.screenBrightness = level;
+                    activity.getWindow().setAttributes(params);
+                } catch (Exception error) {
+                    Log.w(TAG, "Could not set brightness", error);
+                }
+            });
+        }
+
+        /* Right half of the gesture. A swipe yields an absolute level, so the
+         * stream index is set directly instead of nudging a relative delta. */
+        @JavascriptInterface
+        public void setVolume(float value, String token) {
+            if (!secretToken.equals(token)) return;
+            try {
+                AudioManager audio = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+                if (audio == null) return;
+                int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                int level = Math.round(Math.max(0f, Math.min(1f, value)) * max);
+                audio.setStreamVolume(AudioManager.STREAM_MUSIC, level, 0);
+            } catch (Exception error) {
+                Log.w(TAG, "Could not set volume", error);
+            }
+        }
+
+        /* The page reports its own player state; it decides whether leaving the
+         * app enters PiP and whether the background notification stays up. */
+        @JavascriptInterface
+        public void videoState(boolean playing, String token) {
+            if (!secretToken.equals(token)) return;
+            MainActivity.webVideoPlaying = playing;
+            if (playing) MediaPlaybackService.startWeb(getContext());
+            else MediaPlaybackService.stopWeb(getContext());
+        }
+
+        /* Gesture start point: the page asks where the level is now, so a swipe
+         * adjusts from it instead of jumping to the middle. */
+        @JavascriptInterface
+        public float mediaLevel(String kind, String token) {
+            if (!secretToken.equals(token)) return -1f;
+            try {
+                if ("volume".equals(kind)) {
+                    AudioManager audio = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
+                    if (audio == null) return -1f;
+                    int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                    return max <= 0 ? -1f : audio.getStreamVolume(AudioManager.STREAM_MUSIC) / (float) max;
+                }
+                Activity activity = getActivity();
+                if (activity == null) return -1f;
+                /* -1 means the window follows the system setting, which the page
+                 * cannot read; the middle is the honest starting point. */
+                float value = activity.getWindow().getAttributes().screenBrightness;
+                return value < 0 ? 0.5f : value;
+            } catch (Exception error) {
+                Log.w(TAG, "Could not read the media level", error);
+                return -1f;
+            }
+        }
+
+        @JavascriptInterface
+        public void enterPip(String token) {
+            if (!secretToken.equals(token)) return;
+            Activity activity = getActivity();
+            if (!(activity instanceof MainActivity)) return;
+            activity.runOnUiThread(((MainActivity) activity)::enterPip);
         }
     }
 
@@ -1914,6 +2027,32 @@ public class EmbeddedWebViewPlugin extends Plugin {
             data.put("url", view.getUrl() == null ? "" : view.getUrl());
             notifyListeners("faviconChanged", data);
         }
+    }
+
+    /* Sites that build their media inside their own player. A watch page has no
+     * stream URL to hand to ExoPlayer, and the page player is already there. */
+    private static final String[] COMPLEX_SITES = {
+        "youtube.com", "youtu.be", "twitter.com", "x.com", "instagram.com",
+        "tiktok.com", "facebook.com", "vimeo.com", "twitch.tv"
+    };
+
+    private static boolean isComplexSite(String url) {
+        if (url == null || url.isEmpty()) return false;
+        String host;
+        try {
+            host = Uri.parse(url).getHost();
+        } catch (Exception error) {
+            return false;
+        }
+        if (host == null) return false;
+        host = host.toLowerCase(Locale.US);
+        if (host.startsWith("www.") || host.startsWith("m.") || host.startsWith("mobile.")) {
+            host = host.substring(host.indexOf('.') + 1);
+        }
+        for (String site : COMPLEX_SITES) {
+            if (host.equals(site) || host.endsWith("." + site)) return true;
+        }
+        return false;
     }
 
     private static String mediaKind(String url) {
@@ -3615,6 +3754,8 @@ public class EmbeddedWebViewPlugin extends Plugin {
             record.put("filename", label);
             record.put("url", url);
             record.put("mime", "video/mp4");
+            /* yt-dlp runs one child process, so its row offers Cancel, not Pause. */
+            record.put("engine", "ytdlp");
             record.put("timestamp", System.currentTimeMillis());
             record.put("tabId", sourceTabId);
             record.put("custom", true);
@@ -3661,7 +3802,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 request.addOption("--no-simulate");
                 request.addOption("--progress");
                 request.addOption("--print", "after_move:filepath");
-                YoutubeDLResponse response = YoutubeDL.getInstance().execute(request, null, new Function3<Float, Long, String, Unit>() {
+                YoutubeDLResponse response = YoutubeDL.getInstance().execute(request, "4k-" + id, new Function3<Float, Long, String, Unit>() {
                     private int lastPercent = -1;
 
                     @Override
@@ -4037,6 +4178,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             record.put("filename", name);
             record.put("url", url);
             record.put("mime", resolvedMime);
+            record.put("engine", "multithread");
             record.put("timestamp", System.currentTimeMillis());
             record.put("tabId", sourceTabId);
             record.put("custom", true);
@@ -4920,6 +5062,11 @@ public class EmbeddedWebViewPlugin extends Plugin {
         if (record != null && record.optBoolean("custom", false)) {
             MultiThreadDownloader active = activeDownloaders.remove(id);
             if (active != null) active.cancel();
+            /* A yt-dlp row is one child process: killing it is the only cancel. */
+            try {
+                YoutubeDL.getInstance().destroyProcessById("4k-" + id);
+            } catch (Exception ignored) {
+            }
             MultiThreadDownloader.clearState(downloadStateFile, id);
             String uriValue = record.optString("uri", "");
             if (!uriValue.isEmpty()) {
@@ -4998,6 +5145,8 @@ public class EmbeddedWebViewPlugin extends Plugin {
             destroyTab(tabs.remove(id));
         }
         activeTabId = -1;
+        instance = null;
+        MainActivity.webVideoPlaying = false;
         super.handleOnDestroy();
     }
 }

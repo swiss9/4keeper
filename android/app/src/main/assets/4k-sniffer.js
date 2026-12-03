@@ -102,27 +102,98 @@
     root.appendChild(sheet);
     (d.body || d.documentElement).appendChild(host);
 
-    /* Overlay player: our own play affordance sits on the site's <video>, so the
-     * sheet no longer needs a separate Play button for the page itself. It lives
-     * in the shadow tree, so site CSS cannot style or hide it. */
-    var playBtn = d.createElement('button');
-    playBtn.type = 'button';
-    playBtn.setAttribute('aria-label', 'Play in 4Keeper');
-    playBtn.textContent = '\u25b6';
-    playBtn.style.cssText = 'position:fixed;display:none;align-items:center;justify-content:center;'
-      + 'z-index:2147483645;width:48px;height:48px;border:0;border-radius:50%;'
-      + 'background:rgba(9,9,11,.82);color:#fafafa;cursor:pointer;padding:0;'
-      + 'font:700 18px/1 system-ui,sans-serif;box-shadow:0 6px 18px rgba(0,0,0,.5)';
-    playBtn.onclick = function (event) {
+    /* Overlay player: a transparent layer over the site's <video> that owns our
+     * Play/Pause and PiP buttons plus the brightness/volume gestures. It lives in
+     * the shadow tree, so site CSS can neither style nor hide it, and it takes no
+     * touches itself: the site's own controls keep working. */
+    var overlay = d.createElement('div');
+    overlay.style.cssText = 'position:fixed;display:none;z-index:2147483645;pointer-events:none;'
+      + 'font:600 15px system-ui,-apple-system,sans-serif';
+
+    var buttonStyle = 'position:absolute;bottom:12px;width:44px;height:44px;border:0;'
+      + 'border-radius:50%;background:rgba(9,9,11,.72);color:#fafafa;cursor:pointer;'
+      + 'padding:0;pointer-events:auto;display:flex;align-items:center;justify-content:center;'
+      + 'font:700 16px/1 system-ui,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.45)';
+
+    var playToggle = d.createElement('button');
+    playToggle.type = 'button';
+    playToggle.setAttribute('aria-label', 'Play or pause');
+    playToggle.textContent = '\u25b6';
+    playToggle.style.cssText = buttonStyle + ';left:12px';
+
+    var pipBtn = d.createElement('button');
+    pipBtn.type = 'button';
+    pipBtn.setAttribute('aria-label', 'Picture in picture');
+    pipBtn.textContent = '\u25f1';
+    pipBtn.style.cssText = buttonStyle + ';right:12px';
+
+    var hud = d.createElement('div');
+    hud.style.cssText = 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);'
+      + 'min-width:132px;padding:10px 14px;border-radius:14px;background:rgba(9,9,11,.8);'
+      + 'color:#fafafa;font:600 13px system-ui,sans-serif;text-align:center;opacity:0;'
+      + 'transition:opacity .18s ease;pointer-events:none';
+    var hudLabel = d.createElement('div');
+    var hudBar = d.createElement('div');
+    hudBar.style.cssText = 'height:4px;border-radius:2px;background:rgba(255,255,255,.24);'
+      + 'margin-top:8px;overflow:hidden';
+    var hudFill = d.createElement('div');
+    hudFill.style.cssText = 'height:100%;width:0;background:#fafafa';
+    hudBar.appendChild(hudFill);
+    hud.appendChild(hudLabel);
+    hud.appendChild(hudBar);
+
+    overlay.appendChild(hud);
+    overlay.appendChild(playToggle);
+    overlay.appendChild(pipBtn);
+
+    var lastReported = null;
+    /* The page's own player is the source of truth: PiP entry, the background
+     * notification and the media session all follow this one flag. */
+    function reportState(video) {
+      var playing = !!video && !video.paused;
+      if (playing === lastReported) return;
+      lastReported = playing;
+      try {
+        window.FourKeeperHost.videoState(playing, tk);
+      } catch (e) {
+      }
+    }
+
+    function paint() {
+      var video = biggestVideo();
+      playToggle.textContent = video && !video.paused ? '\u23f8' : '\u25b6';
+      reportState(video);
+    }
+
+    playToggle.onclick = function (event) {
       event.stopPropagation();
       event.preventDefault();
       var video = biggestVideo();
-      var src = video ? (video.currentSrc || video.src || '') : '';
-      if (/^https?:/i.test(src)) window.FourKeeperHost.playMedia(src, 'video', tk);
-      /* MSE/blob players (YouTube, X) expose no usable URL, so the page goes to
-       * the extractor instead. */
-      else window.FourKeeperHost.playYtdlp(location.href, tk);
+      if (!video) return;
+      if (video.paused) video.play();
+      else video.pause();
+      setTimeout(paint, 120);
     };
+    pipBtn.onclick = function (event) {
+      event.stopPropagation();
+      event.preventDefault();
+      try {
+        window.FourKeeperHost.enterPip(tk);
+      } catch (e) {
+      }
+    };
+
+    /* Play/pause can also come from the site's own controls, the lock screen or
+     * the notification, so the state is read from the element, not from a tap. */
+    d.addEventListener('play', function (event) {
+      if (event.target && event.target.tagName === 'VIDEO') paint();
+    }, true);
+    d.addEventListener('pause', function (event) {
+      if (event.target && event.target.tagName === 'VIDEO') paint();
+    }, true);
+    d.addEventListener('ended', function (event) {
+      if (event.target && event.target.tagName === 'VIDEO') paint();
+    }, true);
 
     function biggestVideo() {
       var best = null;
@@ -138,22 +209,93 @@
       return best;
     }
 
-    /* Bottom-right corner of the player: the site's own controls sit in the
-     * middle and along the bottom centre. */
+    /* The overlay covers the player exactly, so the buttons sit on its corners
+     * and the gesture zone is the video itself. */
     function placePlay() {
       var video = biggestVideo();
       if (!video) {
-        playBtn.style.display = 'none';
+        overlay.style.display = 'none';
         return;
       }
       var r = video.getBoundingClientRect();
-      playBtn.style.display = 'flex';
-      playBtn.style.left = Math.round(r.right - 60) + 'px';
-      playBtn.style.top = Math.round(r.bottom - 60) + 'px';
+      overlay.style.display = 'block';
+      overlay.style.left = Math.round(r.left) + 'px';
+      overlay.style.top = Math.round(r.top) + 'px';
+      overlay.style.width = Math.round(r.width) + 'px';
+      overlay.style.height = Math.round(r.height) + 'px';
+      paint();
     }
     window.addEventListener('scroll', placePlay, { passive: true, capture: true });
     window.addEventListener('resize', placePlay);
-    root.appendChild(playBtn);
+    root.appendChild(overlay);
+
+    /* Gestures: left half is brightness, right half is volume, both from the
+     * level the device is at now. The travel is scaled to the player's height so
+     * a small player and a full-screen one feel the same. */
+    var gesture = null;
+    var hudTimer = null;
+
+    function mediaLevel(kind) {
+      try {
+        var value = window.FourKeeperHost.mediaLevel(kind, tk);
+        return typeof value === 'number' && value >= 0 ? value : 0.5;
+      } catch (e) {
+        return 0.5;
+      }
+    }
+
+    function showHud(label, value) {
+      hudLabel.textContent = label + ' ' + Math.round(value * 100) + '%';
+      hudFill.style.width = Math.round(Math.max(0, Math.min(1, value)) * 100) + '%';
+      hud.style.opacity = '1';
+      if (hudTimer) clearTimeout(hudTimer);
+      hudTimer = setTimeout(function () {
+        hud.style.opacity = '0';
+        hudTimer = null;
+      }, 900);
+    }
+
+    d.addEventListener('touchstart', function (event) {
+      var video = biggestVideo();
+      var touch = event.touches && event.touches[0];
+      gesture = null;
+      if (!video || !touch) return;
+      var r = video.getBoundingClientRect();
+      if (touch.clientX < r.left || touch.clientX > r.right
+        || touch.clientY < r.top || touch.clientY > r.bottom) return;
+      gesture = {
+        y: touch.clientY,
+        height: r.height,
+        left: touch.clientX < r.left + r.width / 2,
+        fired: false,
+        level: 0
+      };
+      gesture.level = mediaLevel(gesture.left ? 'brightness' : 'volume');
+    }, { capture: true, passive: true });
+
+    d.addEventListener('touchmove', function (event) {
+      if (!gesture) return;
+      var touch = event.touches && event.touches[0];
+      if (!touch) return;
+      var delta = touch.clientY - gesture.y;
+      if (!gesture.fired && Math.abs(delta) < 12) return;
+      gesture.fired = true;
+      var level = gesture.level - delta / Math.max(200, gesture.height);
+      level = Math.max(0, Math.min(1, level));
+      if (gesture.left) {
+        window.FourKeeperHost.setBrightness(level, tk);
+        showHud('Brightness', level);
+      } else {
+        window.FourKeeperHost.setVolume(level, tk);
+        showHud('Volume', level);
+      }
+      /* A drag over the player must not scroll the page underneath it. */
+      if (event.cancelable) event.preventDefault();
+    }, { capture: true, passive: false });
+
+    d.addEventListener('touchend', function () {
+      gesture = null;
+    }, { capture: true, passive: true });
 
     var items = [];
 
@@ -319,24 +461,13 @@
       var actions = d.createElement('div');
       actions.style.cssText = 'display:grid;grid-template-columns:1fr;gap:8px';
 
-      if (isPage || isYtdlp(item.url)) {
-        /* Playback is the overlay button on the page player: this row only
-         * downloads, and yt-dlp lists every format in the quality picker. */
-        actions.appendChild(bigButton('Download', true, function () {
-          window.FourKeeperHost.downloadYtdlp(item.url, tk, pageTitle());
-        }));
-      } else {
-        /* A sniffed stream the page never attached to a <video> has no overlay
-         * button, so Play stays here; Play/Download share the row again. */
-        actions.style.gridTemplateColumns = '1fr 1fr';
-        actions.appendChild(bigButton('Play', false, function () {
-          window.FourKeeperHost.playMedia(item.url, item.kind || 'video', tk);
-        }));
-        actions.appendChild(bigButton('Download', true, function () {
-          if (item.kind === 'hls') window.FourKeeperHost.downloadHls(item.url, tk);
-          else window.FourKeeperHost.downloadMedia(item.url, item.kind || 'video', tk);
-        }));
-      }
+      /* Playback is the overlay on the page's own player, so a row only ever
+       * downloads: yt-dlp for a page, the direct downloader for a sniffed stream. */
+      actions.appendChild(bigButton('Download', true, function () {
+        if (isPage || isYtdlp(item.url)) window.FourKeeperHost.downloadYtdlp(item.url, tk, pageTitle());
+        else if (item.kind === 'hls') window.FourKeeperHost.downloadHls(item.url, tk);
+        else window.FourKeeperHost.downloadMedia(item.url, item.kind || 'video', tk);
+      }));
 
       card.appendChild(top);
       card.appendChild(actions);

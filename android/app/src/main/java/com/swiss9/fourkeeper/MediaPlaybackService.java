@@ -18,6 +18,7 @@ import android.widget.Toast;
 
 import androidx.core.app.NotificationCompat;
 import androidx.media.app.NotificationCompat.MediaStyle;
+import androidx.media.session.MediaSessionCompat;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
@@ -42,6 +43,11 @@ public class MediaPlaybackService extends Service {
     /** Notification action: stops playback and drops the notification. */
     public static final String ACTION_STOP = "com.swiss9.fourkeeper.STOP_PLAYBACK";
 
+    /** A page video is playing: the WebView's own player owns the sound. */
+    public static final String ACTION_WEB_START = "com.swiss9.fourkeeper.WEB_START";
+    public static final String ACTION_WEB_END = "com.swiss9.fourkeeper.WEB_END";
+    public static final String ACTION_WEB_TOGGLE = "com.swiss9.fourkeeper.WEB_TOGGLE";
+
     /** The media a start request is for, so the item exists before the notification. */
     public static final String EXTRA_URL = "media_url";
 
@@ -52,6 +58,32 @@ public class MediaPlaybackService extends Service {
     private final LocalBinder binder = new LocalBinder();
     private ExoPlayer player;
     private MediaSession session;
+    /* Web mode: no player here at all, only a session that drives the page. */
+    private boolean webMode;
+    private MediaSessionCompat webSession;
+
+    /** Starts (or refreshes) the foreground notification for a page video. */
+    public static void startWeb(Context context) {
+        Intent intent = new Intent(context, MediaPlaybackService.class);
+        intent.setAction(ACTION_WEB_START);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent);
+            else context.startService(intent);
+        } catch (Exception e) {
+            Log.e(TAG, "Could not start the web playback service", e);
+        }
+    }
+
+    /** The page stopped its own video: drop the notification with it. */
+    public static void stopWeb(Context context) {
+        Intent intent = new Intent(context, MediaPlaybackService.class);
+        intent.setAction(ACTION_WEB_END);
+        try {
+            context.startService(intent);
+        } catch (Exception e) {
+            Log.e(TAG, "Could not end the web playback service", e);
+        }
+    }
 
     /** Hands a bound activity the service, and with it the player. */
     public class LocalBinder extends Binder {
@@ -129,7 +161,29 @@ public class MediaPlaybackService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+        String action = intent == null ? null : intent.getAction();
+        if (ACTION_WEB_START.equals(action)) {
+            /* No player and no media item to prepare, so the notification is the
+             * only thing the 5s foreground deadline waits for. */
+            webMode = true;
+            buildWebSession();
+            goForeground();
+            return START_STICKY;
+        }
+        if (ACTION_WEB_TOGGLE.equals(action)) {
+            EmbeddedWebViewPlugin.webMediaCommand("toggle");
+            return START_STICKY;
+        }
+        if (ACTION_WEB_END.equals(action)) {
+            if (!webMode) return START_STICKY;
+            webMode = false;
+            releaseWebSession();
+            stopForegroundNow();
+            stopSelf();
+            return START_STICKY;
+        }
+        if (ACTION_STOP.equals(action)) {
+            if (webMode) EmbeddedWebViewPlugin.webMediaCommand("pause");
             if (player != null) player.pause();
             stopForegroundNow();
             stopSelf();
@@ -194,6 +248,7 @@ public class MediaPlaybackService extends Service {
 
     @Override
     public void onDestroy() {
+        releaseWebSession();
         if (session != null) {
             try {
                 session.release();
@@ -254,19 +309,60 @@ public class MediaPlaybackService extends Service {
                 Log.w(TAG, "Notification channel " + CHANNEL_ID + " is blocked in system settings");
             }
         }
-        return new NotificationCompat.Builder(this, CHANNEL_ID)
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("Playing")
-            .setContentText("4Keeper is playing media")
+            .setContentTitle(webMode ? "Playing in browser" : "Playing")
+            .setContentText(webMode ? "4Keeper is playing this page" : "4Keeper is playing media")
             .setContentIntent(openApp())
-            /* Without this the player can keep audio going with no way to stop
-             * it once the video window is gone. */
-            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPlayback())
             .setOngoing(true)
             .setSilent(true)
             .setStyle(mediaStyle())
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .build();
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC);
+        /* The compact view shows the first action, so play/pause goes in front
+         * of Stop when the page owns the sound. */
+        if (webMode) builder.addAction(android.R.drawable.ic_media_pause, "Play/Pause", toggleWebPlayback());
+        /* Without Stop the player can keep audio going with no way to end it once
+         * the video window is gone. */
+        builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopPlayback());
+        return builder.build();
+    }
+
+    /* No ExoPlayer in web mode: the session's play/pause go to the page. */
+    private void buildWebSession() {
+        if (webSession != null) return;
+        try {
+            webSession = new MediaSessionCompat(this, "4KeeperWeb");
+            webSession.setCallback(new MediaSessionCompat.Callback() {
+                @Override
+                public void onPlay() {
+                    EmbeddedWebViewPlugin.webMediaCommand("play");
+                }
+
+                @Override
+                public void onPause() {
+                    EmbeddedWebViewPlugin.webMediaCommand("pause");
+                }
+
+                @Override
+                public void onStop() {
+                    EmbeddedWebViewPlugin.webMediaCommand("pause");
+                }
+            });
+            webSession.setActive(true);
+        } catch (Exception e) {
+            Log.e(TAG, "Could not build the web media session", e);
+        }
+    }
+
+    private void releaseWebSession() {
+        if (webSession == null) return;
+        try {
+            webSession.setActive(false);
+            webSession.release();
+        } catch (Exception e) {
+            Log.e(TAG, "Could not release the web media session", e);
+        }
+        webSession = null;
     }
 
     /* MediaStyle is what makes Android treat the foreground service as a media
@@ -275,7 +371,8 @@ public class MediaPlaybackService extends Service {
     private MediaStyle mediaStyle() {
         MediaStyle style = new MediaStyle().setShowActionsInCompactView(0);
         try {
-            if (session != null) style.setMediaSession(session.getSessionCompatToken());
+            if (webMode && webSession != null) style.setMediaSession(webSession.getSessionToken());
+            else if (session != null) style.setMediaSession(session.getSessionCompatToken());
         } catch (Exception e) {
             /* No token only costs the lock-screen controls. */
             Log.e(TAG, "Could not attach the media session to the notification", e);
@@ -306,5 +403,13 @@ public class MediaPlaybackService extends Service {
         int flags = PendingIntent.FLAG_UPDATE_CURRENT;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
         return PendingIntent.getService(this, 1, intent, flags);
+    }
+
+    private PendingIntent toggleWebPlayback() {
+        Intent intent = new Intent(this, MediaPlaybackService.class);
+        intent.setAction(ACTION_WEB_TOGGLE);
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) flags |= PendingIntent.FLAG_IMMUTABLE;
+        return PendingIntent.getService(this, 2, intent, flags);
     }
 }

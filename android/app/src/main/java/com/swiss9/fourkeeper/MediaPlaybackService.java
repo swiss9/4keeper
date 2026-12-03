@@ -18,7 +18,9 @@ import android.widget.Toast;
 
 import androidx.core.app.NotificationCompat;
 import androidx.media.app.NotificationCompat.MediaStyle;
-import androidx.media.session.MediaSessionCompat;
+/* The compat session lives in androidx.media's bundled legacy package, which is
+ * also the token type MediaStyle.setMediaSession() takes. */
+import android.support.v4.media.session.MediaSessionCompat;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;

@@ -521,6 +521,18 @@ public class EmbeddedWebViewPlugin extends Plugin {
         activity.runOnUiThread(() -> tab.view.evaluateJavascript(js, null));
     }
 
+    /** PiP shows the page, never the dashboard: the tab WebView is all the small
+     * window can usefully hold, and the shell is restored on the way out. */
+    static void setPipMode(boolean inPip) {
+        EmbeddedWebViewPlugin plugin = instance;
+        Activity activity = plugin == null ? null : plugin.getActivity();
+        if (activity == null) return;
+        activity.runOnUiThread(() -> {
+            if (inPip) plugin.bringPageToFront();
+            else if (plugin.uiOverlayActive) plugin.bringOverlayToFront();
+        });
+    }
+
     private int nextTabId = 1;
 
     private int boundsX = 0;
@@ -1178,11 +1190,28 @@ public class EmbeddedWebViewPlugin extends Plugin {
         /* The page reports its own player state; it decides whether leaving the
          * app enters PiP and whether the background notification stays up. */
         @JavascriptInterface
-        public void videoState(boolean playing, String token) {
+        public void videoState(boolean playing, String title, String token) {
             if (!secretToken.equals(token)) return;
             MainActivity.webVideoPlaying = playing;
-            if (playing) MediaPlaybackService.startWeb(getContext());
+            if (playing) MediaPlaybackService.startWeb(getContext(), title);
             else MediaPlaybackService.stopWeb(getContext());
+        }
+
+        /* Position and duration for the notification, sent about once a second
+         * while the page plays. Nothing is stored here. */
+        @JavascriptInterface
+        public void mediaProgress(double positionMs, double durationMs, boolean playing,
+                                  String title, String token) {
+            if (!secretToken.equals(token)) return;
+            MediaPlaybackService.updateWebProgress(title, (long) positionMs, (long) durationMs, playing);
+        }
+
+        /* The player's real size, so PiP keeps the video's own shape. */
+        @JavascriptInterface
+        public void videoSize(double width, double height, String token) {
+            if (!secretToken.equals(token)) return;
+            MainActivity.webVideoWidth = (int) width;
+            MainActivity.webVideoHeight = (int) height;
         }
 
         /* Gesture start point: the page asks where the level is now, so a swipe
@@ -1211,6 +1240,13 @@ public class EmbeddedWebViewPlugin extends Plugin {
 
         @JavascriptInterface
         public void enterPip(String token) {
+            requestPiP(token);
+        }
+
+        /* The page's own PiP button. The playing flag stays whatever the page
+         * reported, so leaving the app later still asks "is it playing?". */
+        @JavascriptInterface
+        public void requestPiP(String token) {
             if (!secretToken.equals(token)) return;
             Activity activity = getActivity();
             if (!(activity instanceof MainActivity)) return;
@@ -2718,7 +2754,20 @@ public class EmbeddedWebViewPlugin extends Plugin {
         if (data.has("safeBrowsing")) safeBrowsingEnabled = data.optBoolean("safeBrowsing", true);
         if (data.has("darkMode")) webDarkMode = data.optBoolean("darkMode", false);
         if (data.has("trackingProtection")) trackingProtectionEnabled = data.optBoolean("trackingProtection", false);
-        if (data.has("isAdBlockEnabled")) adBlockEnabled = data.optBoolean("isAdBlockEnabled", true);
+        if (data.has("isAdBlockEnabled")) {
+            boolean enabled = data.optBoolean("isAdBlockEnabled", true);
+            /* A cached ad never reaches shouldInterceptRequest, so switching
+             * blocking on has to drop what the WebViews already stored. */
+            if (enabled && !adBlockEnabled) {
+                Activity owner = getActivity();
+                if (owner != null) {
+                    owner.runOnUiThread(() -> {
+                        for (Tab tab : tabs.values()) tab.view.clearCache(true);
+                    });
+                }
+            }
+            adBlockEnabled = enabled;
+        }
         if (data.has("isFingerprintBlockEnabled")) fingerprintBlockEnabled = data.optBoolean("isFingerprintBlockEnabled", true);
         if (data.has("doNotTrack")) doNotTrack = data.optBoolean("doNotTrack", true);
         if (data.has("dnsOverHttps")) dohEnabled = data.optBoolean("dnsOverHttps", false);
@@ -3511,7 +3560,15 @@ public class EmbeddedWebViewPlugin extends Plugin {
             return;
         }
         String filename = requestedName == null ? "" : requestedName.trim();
-        if (filename.isEmpty()) filename = android.webkit.URLUtil.guessFileName(url, null, "video/mp4");
+        if (filename.isEmpty()) {
+            filename = android.webkit.URLUtil.guessFileName(url, null, "video/mp4");
+            /* guessFileName answers "unknown" for a URL with no usable last
+             * segment (blob: sources, googlevideo query URLs), and a file named
+             * "unknown.mp4" is the bug this replaces. */
+            if (filename == null || filename.isEmpty() || "unknown".equalsIgnoreCase(filename)) {
+                filename = "video-" + System.currentTimeMillis() + ".mp4";
+            }
+        }
         if (!filename.toLowerCase().endsWith(".mp4")) {
             int dot = filename.lastIndexOf('.');
             filename = (dot > 0 ? filename.substring(0, dot) : filename) + ".mp4";

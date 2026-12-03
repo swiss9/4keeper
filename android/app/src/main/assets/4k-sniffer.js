@@ -110,8 +110,10 @@
     overlay.style.cssText = 'position:fixed;display:none;z-index:2147483645;pointer-events:none;'
       + 'font:600 15px system-ui,-apple-system,sans-serif';
 
+    /* App colours only: black tile, white glyph, 8px corner. It sits on the
+     * player's corners so the site's own centre play button stays tappable. */
     var buttonStyle = 'position:absolute;bottom:12px;width:44px;height:44px;border:0;'
-      + 'border-radius:50%;background:rgba(9,9,11,.72);color:#fafafa;cursor:pointer;'
+      + 'border-radius:8px;background:#000;color:#fff;cursor:pointer;'
       + 'padding:0;pointer-events:auto;display:flex;align-items:center;justify-content:center;'
       + 'font:700 16px/1 system-ui,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.45)';
 
@@ -154,7 +156,32 @@
       if (playing === lastReported) return;
       lastReported = playing;
       try {
-        window.FourKeeperHost.videoState(playing, tk);
+        window.FourKeeperHost.videoState(playing, pageTitle(), tk);
+      } catch (e) {
+      }
+    }
+
+    /* The notification's progress bar and clock come from the page: the WebView
+     * owns the playback, so nothing native knows where the video is. */
+    function reportProgress() {
+      var video = biggestVideo();
+      if (!video || video.paused || !video.duration) return;
+      try {
+        window.FourKeeperHost.mediaProgress(
+          video.currentTime * 1000, video.duration * 1000, true, pageTitle(), tk);
+      } catch (e) {
+      }
+    }
+
+    /* PiP keeps the video's shape; the size is only known once metadata loads. */
+    var lastSize = '';
+    function reportSize(video) {
+      if (!video || !video.videoWidth || !video.videoHeight) return;
+      var size = video.videoWidth + 'x' + video.videoHeight;
+      if (size === lastSize) return;
+      lastSize = size;
+      try {
+        window.FourKeeperHost.videoSize(video.videoWidth, video.videoHeight, tk);
       } catch (e) {
       }
     }
@@ -178,7 +205,7 @@
       event.stopPropagation();
       event.preventDefault();
       try {
-        window.FourKeeperHost.enterPip(tk);
+        window.FourKeeperHost.requestPiP(tk);
       } catch (e) {
       }
     };
@@ -713,6 +740,8 @@
           (d.body || d.documentElement).appendChild(host);
         }
         placePlay();
+        reportProgress();
+        reportSize(biggestVideo());
         if (location.href !== lastHref) {
           lastHref = location.href;
           /* The new page has its own media. YouTube swaps pages without a load,

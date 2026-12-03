@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.PictureInPictureParams;
 import android.content.Context;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
@@ -29,23 +30,44 @@ public class MainActivity extends BridgeActivity {
      * playing, so leaving the app goes to PiP instead of the home screen. */
     public static volatile boolean webVideoPlaying;
 
+    /** The size the page's player reported, for the PiP window's shape. */
+    public static volatile int webVideoWidth;
+    public static volatile int webVideoHeight;
+
     /** Entered from the page's PiP button and from onUserLeaveHint. */
     public void enterPip() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
         if (isInPictureInPictureMode()) return;
         try {
             enterPictureInPictureMode(new PictureInPictureParams.Builder()
-                .setAspectRatio(new Rational(16, 9))
+                .setAspectRatio(pipRatio())
                 .build());
         } catch (Exception error) {
             Log.w(TAG, "Picture-in-picture refused", error);
         }
     }
 
+    /* The small window keeps the video's own shape: a 9:16 clip in a 16:9 window
+     * is a stamp in the middle. Android also refuses a ratio outside 1:2.39. */
+    private static Rational pipRatio() {
+        int width = webVideoWidth;
+        int height = webVideoHeight;
+        if (width <= 0 || height <= 0) return new Rational(16, 9);
+        double ratio = Math.max(1 / 2.39, Math.min(2.39, (double) width / height));
+        return new Rational((int) Math.round(ratio * 1000), 1000);
+    }
+
     @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
         if (webVideoPlaying) enterPip();
+    }
+
+    /* In PiP the window shows the page, not the dashboard behind it. */
+    @Override
+    public void onPictureInPictureModeChanged(boolean inPip, Configuration config) {
+        super.onPictureInPictureModeChanged(inPip, config);
+        EmbeddedWebViewPlugin.setPipMode(inPip);
     }
 
     /**

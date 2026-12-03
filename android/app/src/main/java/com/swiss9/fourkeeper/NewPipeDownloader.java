@@ -1,5 +1,6 @@
 package com.swiss9.fourkeeper;
 
+import android.net.Uri;
 import android.util.Log;
 
 import org.json.JSONArray;
@@ -82,19 +83,35 @@ public final class NewPipeDownloader {
         ready = true;
     }
 
+    /** The only sites routed to NewPipe. Everything else goes straight to
+     * yt-dlp: the extractor lookup is cheap, but a site it has no service for
+     * only ever costs a miss before the fallback runs. */
+    private static final String[] SITES = {
+        "youtube.com", "youtu.be", "soundcloud.com", "bandcamp.com", "media.ccc.de"
+    };
+
     /**
-     * True when NewPipeExtractor has a service for this URL. The check is the
-     * extractor's own service lookup, so PeerTube instances and new services
-     * work without a hardcoded host list here.
+     * True when this URL is one of the services NewPipeExtractor speaks to.
+     * Checked by host first, so a random site never pays for an extractor init.
      */
     public static boolean isSupported(String url) {
         if (url == null || !url.startsWith("http")) return false;
+        String host = Uri.parse(url).getHost();
+        if (host == null || !listed(host.toLowerCase(Locale.US))) return false;
         try {
             init();
             return NewPipe.getServiceByUrl(url) != null;
         } catch (Exception unsupported) {
             return false;
         }
+    }
+
+    private static boolean listed(String host) {
+        for (String site : SITES) {
+            if (host.equals(site) || host.endsWith("." + site)) return true;
+        }
+        /* PeerTube has no single domain: every instance runs on its own. */
+        return host.contains("peertube");
     }
 
     /**

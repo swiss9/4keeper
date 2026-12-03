@@ -8,6 +8,7 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.net.Uri;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
@@ -20,16 +21,20 @@ import androidx.core.app.NotificationCompat;
 import androidx.media.app.NotificationCompat.MediaStyle;
 /* The compat session lives in androidx.media's bundled legacy package, which is
  * also the token type MediaStyle.setMediaSession() takes. */
+import android.support.v4.media.MediaMetadataCompat;
 import android.support.v4.media.session.MediaSessionCompat;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.Player;
 import androidx.media3.datasource.DefaultDataSource;
 import androidx.media3.datasource.DefaultHttpDataSource;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.session.MediaSession;
+
+import java.util.Locale;
 
 /**
  * Owns the ExoPlayer that {@link VideoPlayerActivity} displays and keeps it
@@ -52,6 +57,8 @@ public class MediaPlaybackService extends Service {
 
     /** The media a start request is for, so the item exists before the notification. */
     public static final String EXTRA_URL = "media_url";
+    /** What to call it in the notification and on the lock screen. */
+    public static final String EXTRA_TITLE = "media_title";
 
     private static final String CHANNEL_ID = "media_playback";
     private static final int NOTIFICATION_ID = 4104;
@@ -63,16 +70,59 @@ public class MediaPlaybackService extends Service {
     /* Web mode: no player here at all, only a session that drives the page. */
     private boolean webMode;
     private MediaSessionCompat webSession;
+    /* What the page last told us: the notification shows the video's name, its
+     * clock and a progress bar, and none of that exists natively. */
+    private volatile String webTitle = "";
+    private volatile long webPositionMs;
+    private volatile long webDurationMs;
+    private volatile boolean webPlaying;
+    private volatile long lastNotifySecond;
+
+    /* The one live service, so the page bridge can push progress without a bind. */
+    private static volatile MediaPlaybackService current;
 
     /** Starts (or refreshes) the foreground notification for a page video. */
-    public static void startWeb(Context context) {
+    public static void startWeb(Context context, String title) {
         Intent intent = new Intent(context, MediaPlaybackService.class);
         intent.setAction(ACTION_WEB_START);
+        intent.putExtra(EXTRA_TITLE, title == null ? "" : title);
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) context.startForegroundService(intent);
             else context.startService(intent);
         } catch (Exception e) {
             Log.e(TAG, "Could not start the web playback service", e);
+        }
+    }
+
+    /**
+     * Position, duration and title of the page's own player, sent about once a
+     * second while it plays. Called from the WebView's JS thread, so it only
+     * touches fields and re-posts the notification; it never binds or blocks.
+     */
+    public static void updateWebProgress(String title, long positionMs, long durationMs,
+                                         boolean playing) {
+        MediaPlaybackService service = current;
+        if (service == null || !service.webMode) return;
+        if (title != null && !title.trim().isEmpty()) service.webTitle = title.trim();
+        service.webPositionMs = Math.max(0L, positionMs);
+        service.webDurationMs = Math.max(0L, durationMs);
+        service.webPlaying = playing;
+        long second = System.currentTimeMillis() / 1000L;
+        /* One post per second: the clock only changes that often, and a busy
+         * page can report every frame. */
+        if (!playing || second == service.lastNotifySecond) return;
+        service.lastNotifySecond = second;
+        service.setWebMetadata();
+        service.refreshNotification();
+    }
+
+    private void refreshNotification() {
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager == null) return;
+        try {
+            manager.notify(NOTIFICATION_ID, buildNotification());
+        } catch (Exception e) {
+            Log.w(TAG, "Could not update the playback notification", e);
         }
     }
 
@@ -168,6 +218,8 @@ public class MediaPlaybackService extends Service {
             /* No player and no media item to prepare, so the notification is the
              * only thing the 5s foreground deadline waits for. */
             webMode = true;
+            String title = intent.getStringExtra(EXTRA_TITLE);
+            if (title != null && !title.trim().isEmpty()) webTitle = title.trim();
             buildWebSession();
             goForeground();
             return START_STICKY;
@@ -196,11 +248,21 @@ public class MediaPlaybackService extends Service {
          * for a player with no media item is the 0:00 that never starts. So the
          * item goes in first, then the session, then the notification. */
         String url = intent == null ? null : intent.getStringExtra(EXTRA_URL);
+        String title = intent == null ? null : intent.getStringExtra(EXTRA_TITLE);
         ExoPlayer active;
         try {
             active = getPlayer();
             if (url != null && !url.isEmpty() && !url.equals(currentMediaId(active))) {
-                active.setMediaItem(MediaItem.fromUri(url));
+                /* The title rides in the item, which is what the session and the
+                 * notification read: a bare URL shows up as an empty player. */
+                active.setMediaItem(new MediaItem.Builder()
+                    .setUri(url)
+                    .setMediaId(url)
+                    .setMediaMetadata(new MediaMetadata.Builder()
+                        .setTitle(nativeTitle(url, title))
+                        .setArtist("4Keeper")
+                        .build())
+                    .build());
                 active.prepare();
             }
         } catch (Exception error) {
@@ -235,6 +297,12 @@ public class MediaPlaybackService extends Service {
         return START_STICKY;
     }
 
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        current = this;
+    }
+
     /* Swiping the app away must not end the audio: the notification is the only
      * handle left, so the foreground notification is re-posted. */
     @Override
@@ -250,6 +318,7 @@ public class MediaPlaybackService extends Service {
 
     @Override
     public void onDestroy() {
+        if (current == this) current = null;
         releaseWebSession();
         if (session != null) {
             try {
@@ -311,15 +380,35 @@ public class MediaPlaybackService extends Service {
                 Log.w(TAG, "Notification channel " + CHANNEL_ID + " is blocked in system settings");
             }
         }
+        String title;
+        String text;
+        if (webMode) {
+            title = webTitle.isEmpty() ? "Playing in browser" : webTitle;
+            text = webDurationMs > 0
+                ? (webPlaying ? "Playing" : "Paused") + "  " + clock(webPositionMs)
+                    + " / " + clock(webDurationMs)
+                : "4Keeper is playing this page";
+        } else {
+            MediaItem item = player == null ? null : player.getCurrentMediaItem();
+            CharSequence name = item == null ? null : item.mediaMetadata.title;
+            title = name == null || name.length() == 0 ? "Playing" : name.toString();
+            text = "4Keeper is playing media";
+        }
         NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle(webMode ? "Playing in browser" : "Playing")
-            .setContentText(webMode ? "4Keeper is playing this page" : "4Keeper is playing media")
+            .setContentTitle(title)
+            .setContentText(text)
             .setContentIntent(openApp())
             .setOngoing(true)
             .setSilent(true)
             .setStyle(mediaStyle())
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC);
+        /* A page video has a clock, so the bar shows where it is; the native
+         * player's own progress is not read from this thread. */
+        if (webMode && webDurationMs > 0) {
+            int permille = (int) Math.min(1000L, webPositionMs * 1000L / webDurationMs);
+            builder.setProgress(1000, permille, false).setShowWhen(false);
+        }
         /* The compact view shows the first action, so play/pause goes in front
          * of Stop when the page owns the sound. */
         if (webMode) builder.addAction(android.R.drawable.ic_media_pause, "Play/Pause", toggleWebPlayback());
@@ -329,31 +418,68 @@ public class MediaPlaybackService extends Service {
         return builder.build();
     }
 
+    /* "1:05": the notification clock. */
+    private static String clock(long ms) {
+        long total = Math.max(0L, ms) / 1000L;
+        long hours = total / 3600L;
+        long minutes = (total % 3600L) / 60L;
+        long seconds = total % 60L;
+        return hours > 0
+            ? String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+            : String.format(Locale.US, "%d:%02d", minutes, seconds);
+    }
+
+    /* The native player is handed a stream URL, not a page title, so its own
+     * file name is the best name available for the session. */
+    private static String nativeTitle(String url, String title) {
+        if (title != null && !title.trim().isEmpty()) return title.trim();
+        String last = Uri.parse(url == null ? "" : url).getLastPathSegment();
+        return last == null || last.isEmpty() ? "4Keeper" : last;
+    }
+
+    /* What the lock screen and Bluetooth controls read: a session with no
+     * metadata shows as an anonymous "playing" line. */
+    private void setWebMetadata() {
+        if (webSession == null) return;
+        try {
+            webSession.setMetadata(new MediaMetadataCompat.Builder()
+                .putString(MediaMetadataCompat.METADATA_KEY_TITLE,
+                    webTitle.isEmpty() ? "4Keeper" : webTitle)
+                .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, "4Keeper")
+                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, webDurationMs)
+                .build());
+        } catch (Exception e) {
+            Log.w(TAG, "Could not update the web session metadata", e);
+        }
+    }
+
     /* No ExoPlayer in web mode: the session's play/pause go to the page. */
     private void buildWebSession() {
-        if (webSession != null) return;
-        try {
-            webSession = new MediaSessionCompat(this, "4KeeperWeb");
-            webSession.setCallback(new MediaSessionCompat.Callback() {
-                @Override
-                public void onPlay() {
-                    EmbeddedWebViewPlugin.webMediaCommand("play");
-                }
+        if (webSession == null) {
+            try {
+                webSession = new MediaSessionCompat(this, "4KeeperWeb");
+                webSession.setCallback(new MediaSessionCompat.Callback() {
+                    @Override
+                    public void onPlay() {
+                        EmbeddedWebViewPlugin.webMediaCommand("play");
+                    }
 
-                @Override
-                public void onPause() {
-                    EmbeddedWebViewPlugin.webMediaCommand("pause");
-                }
+                    @Override
+                    public void onPause() {
+                        EmbeddedWebViewPlugin.webMediaCommand("pause");
+                    }
 
-                @Override
-                public void onStop() {
-                    EmbeddedWebViewPlugin.webMediaCommand("pause");
-                }
-            });
-            webSession.setActive(true);
-        } catch (Exception e) {
-            Log.e(TAG, "Could not build the web media session", e);
+                    @Override
+                    public void onStop() {
+                        EmbeddedWebViewPlugin.webMediaCommand("pause");
+                    }
+                });
+                webSession.setActive(true);
+            } catch (Exception e) {
+                Log.e(TAG, "Could not build the web media session", e);
+            }
         }
+        setWebMetadata();
     }
 
     private void releaseWebSession() {

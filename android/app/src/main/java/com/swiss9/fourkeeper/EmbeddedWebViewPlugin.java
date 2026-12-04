@@ -562,6 +562,8 @@ public class EmbeddedWebViewPlugin extends Plugin {
     private volatile boolean trackingProtectionEnabled = true;
     private volatile boolean adBlockEnabled = true;
     private AdBlockManager adBlockManager;
+    /* EasyList/EasyPrivacy rules and cosmetics; parsed once in load(). */
+    private volatile FilterEngine filterEngine;
     private volatile boolean doNotTrack = true;
     /* DoH only covers the requests OkHttp proxies; whatever stays native keeps
      * the WebView's own system resolver. */
@@ -697,6 +699,10 @@ public class EmbeddedWebViewPlugin extends Plugin {
          * and is in place long before the first page asks for a sub-resource. */
         AdBlockManager manager = adBlockManager;
         downloadExecutor.execute(manager::loadListsFromDisk);
+        /* The filter lists are ~110k rules: they load next to the hosts file so
+         * the first page's sub-resources already see a compiled engine. */
+        filterEngine = FilterEngine.get(getContext());
+        filterEngine.load(downloadExecutor);
         /* Unpacking python and ffmpeg takes seconds on first launch, so it runs
          * once on the yt-dlp thread instead of delaying the bridge. */
         ytdlpExecutor.execute(() -> {
@@ -1557,6 +1563,11 @@ public class EmbeddedWebViewPlugin extends Plugin {
      */
     private boolean isBlockedRequest(String host, String url) {
         if (isAdHost(host)) return true;
+        return isBlockedPathUrl(url);
+    }
+
+    /** The path half of {@link #isBlockedRequest}, without the hosts file. */
+    private boolean isBlockedPathUrl(String url) {
         if (url == null || url.isEmpty()) return false;
         /* Path-level rules: /ads/, /banners/, /popunder/, /sponsored/ are ads
          * whatever domain serves them. */
@@ -1583,6 +1594,72 @@ public class EmbeddedWebViewPlugin extends Plugin {
         }
         return false;
     }
+
+    /** The host of the page a request belongs to; $domain= needs it. */
+    private String pageHost(int tabId) {
+        Tab tab = tabs.get(tabId);
+        return tab == null ? "" : hostOf(tab.url);
+    }
+
+    /* Uri.parse allocates a whole object per request, and this runs for every
+     * sub-resource on the WebView IO thread. */
+    private static String hostOf(String url) {
+        if (url == null || url.isEmpty()) return "";
+        int scheme = url.indexOf("://");
+        int start = scheme < 0 ? 0 : scheme + 3;
+        int end = url.length();
+        for (int i = start; i < end; i++) {
+            char c = url.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                end = i;
+                break;
+            }
+        }
+        int colon = url.indexOf(':', start);
+        if (colon >= 0 && colon < end) end = colon;
+        return url.substring(start, end).toLowerCase(Locale.US);
+    }
+
+    /** Adds the EasyList element-hiding CSS for the page's host. */
+    private void injectCosmeticFiltering(WebView view, String url) {
+        FilterEngine engine = filterEngine;
+        if (engine == null) return;
+        String host = hostOf(url);
+        if (host.isEmpty()) return;
+        String css = engine.cosmeticCss(host);
+        if (css.isEmpty()) return;
+        String script;
+        try {
+            script = COSMETIC_STYLE_JS.replace("__4K_CSS__", JSONObject.quote(css));
+        } catch (Exception error) {
+            return;
+        }
+        view.evaluateJavascript(script, null);
+    }
+
+    /** Drops the injected style when the block is switched off at runtime. */
+    private static void removeCosmeticFiltering(WebView view) {
+        view.evaluateJavascript(
+            "(function(){try{window.__4kCosmeticOn=false;"
+                + "clearInterval(window.__4kCosmeticTimer);"
+                + "var s=document.getElementById('4k-cosmetic');"
+                + "if(s&&s.parentNode)s.parentNode.removeChild(s);}catch(e){}})();", null);
+    }
+
+    /**
+     * The list's selectors land in one style element, re-applied on a timer so
+     * a framework that swaps document.head cannot silently drop them (the same
+     * reason the sniffer re-appends its host).
+     */
+    private static final String COSMETIC_STYLE_JS =
+        "(function(){try{var css=__4K_CSS__;window.__4kCosmeticOn=true;"
+            + "function apply(){if(!window.__4kCosmeticOn)return;"
+            + "var s=document.getElementById('4k-cosmetic');"
+            + "if(!s){s=document.createElement('style');s.id='4k-cosmetic';"
+            + "s.textContent=css;(document.head||document.documentElement).appendChild(s);}}"
+            + "apply();clearInterval(window.__4kCosmeticTimer);"
+            + "window.__4kCosmeticTimer=setInterval(apply,1500);"
+            + "}catch(e){}})();";
 
     /* 403, not 200: an empty 200 body is a successful resource, so the ad script
      * keeps going and the page waits for it. A forbidden answer is what the
@@ -1824,6 +1901,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             }
             if (adBlockEnabled) {
                 view.evaluateJavascript(AD_HIDE_CSS_JS, null);
+                injectCosmeticFiltering(view, url);
                 view.evaluateJavascript(overlayJs(), null);
             }
             if (javaScriptEnabled) {
@@ -1897,7 +1975,20 @@ public class EmbeddedWebViewPlugin extends Plugin {
                  * on the WebView IO thread, where waiting one parse is legal. */
                 AdBlockManager manager = adBlockManager;
                 if (manager != null && manager.size() == 0) manager.loadListsFromDisk();
-                if (isBlockedRequest(host, url)) return blockedResponse();
+                FilterEngine engine = filterEngine;
+                if (engine == null) {
+                    if (isBlockedRequest(host, url)) return blockedResponse();
+                } else {
+                    /* Exceptions (@@) come first so they can unblock a host the
+                     * hosts file lists, then the hosts file, then the rules;
+                     * the path patterns are the last layer. */
+                    String documentHost = request.isForMainFrame() ? host : pageHost(tabId);
+                    int decision = engine.networkDecision(url, host, documentHost, isAdHost(host));
+                    if (decision == FilterEngine.DECISION_BLOCK) return blockedResponse();
+                    if (decision == FilterEngine.DECISION_NONE && isBlockedPathUrl(url)) {
+                        return blockedResponse();
+                    }
+                }
             }
 
             final boolean trackers = trackingProtectionEnabled;
@@ -2790,6 +2881,16 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 }
             }
             adBlockEnabled = enabled;
+            /* The cosmetic styles are already inside live pages, so turning
+             * blocking off has to take them away again. */
+            if (!enabled) {
+                Activity owner = getActivity();
+                if (owner != null) {
+                    owner.runOnUiThread(() -> {
+                        for (Tab tab : tabs.values()) removeCosmeticFiltering(tab.view);
+                    });
+                }
+            }
         }
         if (data.has("isFingerprintBlockEnabled")) fingerprintBlockEnabled = data.optBoolean("isFingerprintBlockEnabled", true);
         if (data.has("doNotTrack")) doNotTrack = data.optBoolean("doNotTrack", true);

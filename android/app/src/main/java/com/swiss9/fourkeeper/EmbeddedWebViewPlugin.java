@@ -1529,16 +1529,16 @@ public class EmbeddedWebViewPlugin extends Plugin {
         }
     }
 
-    /* Pre-rolls and banner videos come from hosts that are often not on any
-     * blocklist, and they are still never the stream the user asked for. */
-    private static final Pattern AD_MEDIA_PATTERN = Pattern.compile(
-        "(?:doubleclick|googlesyndication|googleadservices|adservice|/ads?/|/banners?/|pagead|/advert)",
-        Pattern.CASE_INSENSITIVE
-    );
-
-    private static boolean isAdMedia(String url) {
+    /* Media from an ad host is a creative, not the stream the user wants. The
+     * blocker's own test decides, so the downloader list can never fill up with
+     * hosts the browser already answers with 403 (exoclick, exosrv, exdynsrv,
+     * juicyads, trafficjunky, popads...). The old check was a private regex
+     * that knew four networks, which is why ad clips still reached the list. */
+    private boolean isAdMedia(String url) {
+        if (url == null || url.isEmpty()) return false;
         try {
-            return AD_MEDIA_PATTERN.matcher(url).find();
+            String host = Uri.parse(url).getHost();
+            return isBlockedRequest(host, url);
         } catch (Exception error) {
             return false;
         }
@@ -1903,12 +1903,18 @@ public class EmbeddedWebViewPlugin extends Plugin {
             final boolean trackers = trackingProtectionEnabled;
             final boolean mainFrame = request.isForMainFrame();
             final boolean documentHeader = doNotTrack && mainFrame;
-            if (!trackers && !dohEnabled && !documentHeader) return null;
+            /* The media sniffer is its own feature: with tracking protection off
+             * this used to return before detectMediaRequest, so a page's streams
+             * were only found when the user happened to have that toggle on.
+             * Without the sniff, a blob/MSE player and a first-party HLS never
+             * reach the list at all. */
+            final boolean sniff = snifferEnabled;
+            if (!trackers && !dohEnabled && !documentHeader && !sniff) return null;
             if (!mainFrame) {
                 /* Host and path are both checked: a tracker on a first-party
                  * host only shows up in the path. */
                 if (trackers && (isTracker(host) || isTrackerPath(url))) return blockedResponse();
-                detectMediaRequest(tabId, request);
+                if (sniff) detectMediaRequest(tabId, request);
             }
             /* Only DoH and the DoNotTrack main document reach the proxy. */
             if (dohEnabled || documentHeader) {
@@ -4060,10 +4066,12 @@ public class EmbeddedWebViewPlugin extends Plugin {
             JSArray formats = newPipeFormats(url);
             if (formats.length() == 0) formats = ytdlpFormats(url);
             if (formats.length() == 0) {
-                /* Nothing to choose from: fall back to the old best-effort pick
-                 * instead of an error the user cannot act on. */
+                /* Never fall through to a blind download: yt-dlp's generic
+                 * extractor accepts almost any page, so "download" ended up
+                 * fetching the site itself instead of a video. No formats means
+                 * no video on that page. */
                 Log.d(TAG, "No formats for " + url);
-                startYtdlpDownload(url, sourceTabId, title, "bestvideo+bestaudio/best", null);
+                toast("No video found on that page.");
                 return;
             }
             JSObject data = new JSObject();

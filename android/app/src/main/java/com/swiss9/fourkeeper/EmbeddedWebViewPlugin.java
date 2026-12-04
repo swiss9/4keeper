@@ -1975,18 +1975,27 @@ public class EmbeddedWebViewPlugin extends Plugin {
                  * on the WebView IO thread, where waiting one parse is legal. */
                 AdBlockManager manager = adBlockManager;
                 if (manager != null && manager.size() == 0) manager.loadListsFromDisk();
+                boolean mainFrameRequest = request.isForMainFrame();
                 FilterEngine engine = filterEngine;
                 if (engine == null) {
-                    if (isBlockedRequest(host, url)) return blockedResponse();
+                    if (!mainFrameRequest && isBlockedRequest(host, url)) return blockedResponse();
                 } else {
-                    /* Exceptions (@@) come first so they can unblock a host the
-                     * hosts file lists, then the hosts file, then the rules;
-                     * the path patterns are the last layer. */
-                    String documentHost = request.isForMainFrame() ? host : pageHost(tabId);
-                    int decision = engine.networkDecision(url, host, documentHost, isAdHost(host));
-                    if (decision == FilterEngine.DECISION_BLOCK) return blockedResponse();
-                    if (decision == FilterEngine.DECISION_NONE && isBlockedPathUrl(url)) {
-                        return blockedResponse();
+                    /* Network rules never block a main-frame navigation: EasyList
+                     * matches tracking-redirect URLs like google.com/goto?url=...,
+                     * which Google uses for normal search-result clicks, and a 403
+                     * on the main document kills the whole page. Blocking the main
+                     * frame is only legal for explicit $document rules, which the
+                     * bundled lists do not rely on. */
+                    if (!mainFrameRequest) {
+                        /* Exceptions (@@) come first so they can unblock a host the
+                         * hosts file lists, then the hosts file, then the rules;
+                         * the path patterns are the last layer. */
+                        String documentHost = pageHost(tabId);
+                        int decision = engine.networkDecision(url, host, documentHost, isAdHost(host));
+                        if (decision == FilterEngine.DECISION_BLOCK) return blockedResponse();
+                        if (decision == FilterEngine.DECISION_NONE && isBlockedPathUrl(url)) {
+                            return blockedResponse();
+                        }
                     }
                 }
             }

@@ -268,6 +268,16 @@ public class EmbeddedWebViewPlugin extends Plugin {
         }
     }
 
+    /* A blocked ad frame leaves its full-screen wrapper behind; this one
+     * removes it and unlocks the scroll the site froze with it. Read once, so
+     * every page load costs a string copy rather than an asset read. */
+    private String overlayScript = null;
+
+    private String overlayJs() {
+        if (overlayScript == null) overlayScript = assetScript("4k-overlay.js");
+        return overlayScript;
+    }
+
     private static final String[] TRACKER_HOSTS = new String[] {
         "doubleclick.net",
         "googlesyndication.com",
@@ -1814,6 +1824,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             }
             if (adBlockEnabled) {
                 view.evaluateJavascript(AD_HIDE_CSS_JS, null);
+                view.evaluateJavascript(overlayJs(), null);
             }
             if (javaScriptEnabled) {
                 view.evaluateJavascript(CONTEXT_MENU_JS, null);

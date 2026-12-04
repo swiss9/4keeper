@@ -104,16 +104,23 @@
 
     /* Overlay player: a transparent layer over the site's <video> that owns our
      * Play/Pause and PiP buttons plus the brightness/volume gestures. It lives in
-     * the shadow tree, so site CSS can neither style nor hide it, and it takes no
-     * touches itself: the site's own controls keep working. */
+     * the shadow tree, so site CSS can neither style nor hide it. */
     var overlay = d.createElement('div');
     overlay.style.cssText = 'position:fixed;display:none;z-index:2147483645;pointer-events:none;'
       + 'font:600 15px system-ui,-apple-system,sans-serif';
 
-    /* App colours only: black tile, white glyph, 8px corner. It sits on the
-     * player's corners so the site's own centre play button stays tappable. */
-    var buttonStyle = 'position:absolute;bottom:12px;width:44px;height:44px;border:0;'
-      + 'border-radius:8px;background:#000;color:#fff;cursor:pointer;'
+    /* The only touch surface in the app: exactly the video's own box. A touch
+     * anywhere else in the page never reaches our handlers, so the page scrolls
+     * and the site's own UI works as usual. */
+    var gestureLayer = d.createElement('div');
+    gestureLayer.style.cssText = 'position:absolute;inset:0;background:transparent;'
+      + 'pointer-events:auto;touch-action:pan-y';
+
+    /* App colours only: black tile at 70%, white glyph, 8px corner. Top right,
+     * stacked, so the site's own bottom bar (progress, fullscreen, quality) and
+     * the player's centre play button stay clear. */
+    var buttonStyle = 'position:absolute;right:12px;width:44px;height:44px;border:0;'
+      + 'border-radius:8px;background:rgba(0,0,0,.7);color:#fff;cursor:pointer;'
       + 'padding:0;pointer-events:auto;display:flex;align-items:center;justify-content:center;'
       + 'font:700 16px/1 system-ui,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.45)';
 
@@ -121,13 +128,13 @@
     playToggle.type = 'button';
     playToggle.setAttribute('aria-label', 'Play or pause');
     playToggle.textContent = '\u25b6';
-    playToggle.style.cssText = buttonStyle + ';left:12px';
+    playToggle.style.cssText = buttonStyle + ';top:12px';
 
     var pipBtn = d.createElement('button');
     pipBtn.type = 'button';
     pipBtn.setAttribute('aria-label', 'Picture in picture');
     pipBtn.textContent = '\u25f1';
-    pipBtn.style.cssText = buttonStyle + ';right:12px';
+    pipBtn.style.cssText = buttonStyle + ';top:64px';
 
     var hud = d.createElement('div');
     hud.style.cssText = 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);'
@@ -144,6 +151,7 @@
     hud.appendChild(hudLabel);
     hud.appendChild(hudBar);
 
+    overlay.appendChild(gestureLayer);
     overlay.appendChild(hud);
     overlay.appendChild(playToggle);
     overlay.appendChild(pipBtn);
@@ -252,6 +260,9 @@
       overlay.style.top = Math.round(r.top) + 'px';
       overlay.style.width = Math.round(r.width) + 'px';
       overlay.style.height = Math.round(r.height) + 'px';
+      /* A player that fills most of the screen owns its drags; a small sticky
+       * one leaves vertical scrolling to the page. */
+      gestureLayer.style.touchAction = r.height >= window.innerHeight * 0.55 ? 'none' : 'pan-y';
       paint();
     }
     window.addEventListener('scroll', placePlay, { passive: true, capture: true });
@@ -284,32 +295,35 @@
       }, 900);
     }
 
-    d.addEventListener('touchstart', function (event) {
-      var video = biggestVideo();
+    /* Bound to the layer, never to the document: a touch that starts anywhere
+     * else on the page belongs to the site. */
+    gestureLayer.addEventListener('touchstart', function (event) {
       var touch = event.touches && event.touches[0];
       gesture = null;
-      if (!video || !touch) return;
-      var r = video.getBoundingClientRect();
-      if (touch.clientX < r.left || touch.clientX > r.right
-        || touch.clientY < r.top || touch.clientY > r.bottom) return;
+      if (!touch) return;
+      var box = gestureLayer.getBoundingClientRect();
+      var left = touch.clientX < box.left + box.width / 2;
       gesture = {
+        x: touch.clientX,
         y: touch.clientY,
-        height: r.height,
-        left: touch.clientX < r.left + r.width / 2,
+        left: left,
+        height: Math.max(200, box.height),
         fired: false,
-        level: 0
+        level: mediaLevel(left ? 'brightness' : 'volume')
       };
-      gesture.level = mediaLevel(gesture.left ? 'brightness' : 'volume');
-    }, { capture: true, passive: true });
+    }, { passive: true });
 
-    d.addEventListener('touchmove', function (event) {
+    gestureLayer.addEventListener('touchmove', function (event) {
       if (!gesture) return;
       var touch = event.touches && event.touches[0];
       if (!touch) return;
       var delta = touch.clientY - gesture.y;
       if (!gesture.fired && Math.abs(delta) < 12) return;
       gesture.fired = true;
-      var level = gesture.level - delta / Math.max(200, gesture.height);
+      /* The player owns this drag: the page must neither scroll nor see it. */
+      event.stopPropagation();
+      if (event.cancelable) event.preventDefault();
+      var level = gesture.level - delta / gesture.height;
       level = Math.max(0, Math.min(1, level));
       if (gesture.left) {
         window.FourKeeperHost.setBrightness(level, tk);
@@ -318,13 +332,35 @@
         window.FourKeeperHost.setVolume(level, tk);
         showHud('Volume', level);
       }
-      /* A drag over the player must not scroll the page underneath it. */
-      if (event.cancelable) event.preventDefault();
-    }, { capture: true, passive: false });
+    }, { passive: false });
 
-    d.addEventListener('touchend', function () {
+    /* A tap is not a gesture: hand it to whatever sits under the layer, so the
+     * site's own play button, scrubber and controls still respond. The overlay
+     * is hidden for the hit test only, because a shadow layer always reports
+     * its host as the point's element. */
+    function forwardTap(x, y) {
+      try {
+        overlay.style.visibility = 'hidden';
+        var target = d.elementFromPoint(x, y);
+        overlay.style.visibility = '';
+        if (!target || target === host) return;
+        target.dispatchEvent(new MouseEvent('click', {
+          bubbles: true, cancelable: true, clientX: x, clientY: y
+        }));
+      } catch (e) {
+        overlay.style.visibility = '';
+      }
+    }
+
+    gestureLayer.addEventListener('touchend', function () {
+      var ended = gesture;
       gesture = null;
-    }, { capture: true, passive: true });
+      if (ended && !ended.fired) forwardTap(ended.x, ended.y);
+    }, { passive: true });
+
+    gestureLayer.addEventListener('touchcancel', function () {
+      gesture = null;
+    }, { passive: true });
 
     var items = [];
 
@@ -555,7 +591,10 @@
       if (format.video) bits.push(res && res !== 'audio only' ? res.replace('x', '\u00d7') : 'Video');
       else bits.push('Audio');
       if (format.ext) bits.push(String(format.ext).toUpperCase());
+      /* No size beats a wrong size: a ranged CDN answer used to show a chunk
+       * length as if it were the file. */
       if (Number(format.size) > 0) bits.push((Number(format.size) / 1048576).toFixed(1) + ' MB');
+      else bits.push('Size Unknown');
       if (format.video && !format.audio) bits.push('no audio');
       var abr = Number(format.abr) || 0;
       if (abr > 0 && !format.video) bits.push(Math.round(abr) + 'kbps');

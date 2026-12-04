@@ -22,7 +22,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.TimeUnit;
 
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -50,12 +49,6 @@ public final class NewPipeDownloader {
         + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
 
     private static final OkHttpClient HTTP = new OkHttpClient();
-    /* Size probes are one HEAD per row and must not add to the sheet's wait:
-     * four seconds is enough for a stream server, then the row shows no size. */
-    private static final OkHttpClient SIZE_HTTP = HTTP.newBuilder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(4, TimeUnit.SECONDS)
-        .build();
 
     /** format id -> the pick that produced it (direct URL, mime, ext). */
     private static final Map<String, JSONObject> PICKS = new ConcurrentHashMap<>();
@@ -67,8 +60,6 @@ public final class NewPipeDownloader {
     private static final Map<String, JSONObject> AUDIO = new ConcurrentHashMap<>();
     /** page URL -> every audio stream, so a container can pick a fitting one. */
     private static final Map<String, JSONArray> AUDIOS = new ConcurrentHashMap<>();
-    /** stream URL -> the size its server reported; never probed twice. */
-    private static final Map<String, Long> SIZES = new ConcurrentHashMap<>();
 
     private static volatile boolean ready;
 
@@ -129,12 +120,14 @@ public final class NewPipeDownloader {
         JSONObject bestAny = null;
         int bestHeight = -1;
 
+        long duration = info.getDuration();
         List<VideoStream> videos = new ArrayList<>(info.getVideoStreams());
         videos.addAll(info.getVideoOnlyStreams());
         for (VideoStream stream : videos) {
             JSONObject pick = describe("np" + index++, stream.getUrl(), stream.getContent(),
                 stream.getResolution(), true, !stream.isVideoOnly(),
-                stream.getFormat() == null ? "video" : stream.getFormat().name(), 0);
+                stream.getFormat() == null ? "video" : stream.getFormat().name(), 0,
+                estimateSize(duration, stream.getBitrate()));
             if (pick == null) continue;
             formats.put(pick);
             int height = heightOf(pick);
@@ -153,7 +146,8 @@ public final class NewPipeDownloader {
             JSONObject pick = describe("np" + index++, stream.getUrl(), stream.getContent(),
                 "audio only", false, true,
                 stream.getFormat() == null ? "audio" : stream.getFormat().name(),
-                stream.getAverageBitrate());
+                stream.getAverageBitrate(),
+                estimateSize(duration, stream.getAverageBitrate()));
             if (pick == null) continue;
             formats.put(pick);
             audios.put(pick);
@@ -232,7 +226,8 @@ public final class NewPipeDownloader {
     /* One format row, with the direct URL kept aside for the download that
      * follows the picker. */
     private static JSONObject describe(String id, String url, String mime, String resolution,
-                                       boolean video, boolean audio, String codec, int abr) {
+                                       boolean video, boolean audio, String codec, int abr,
+                                       long size) {
         if (url == null || url.isEmpty()) return null;
         String type = mime == null || mime.isEmpty()
             ? (video ? "video/mp4" : "audio/mp4") : mime;
@@ -242,7 +237,7 @@ public final class NewPipeDownloader {
             format.put("id", id);
             format.put("ext", extOf(type));
             format.put("resolution", resolution == null ? "" : resolution);
-            format.put("size", sizeOf(url));
+            format.put("size", size);
             format.put("video", video);
             format.put("audio", audio);
             format.put("vcodec", video ? name : "none");
@@ -272,48 +267,14 @@ public final class NewPipeDownloader {
     }
 
     /**
-     * The size the sheet shows for a row. Cached per stream URL so a reopened
-     * picker costs no request; runs on the extractor's worker thread only.
+     * What the file will weigh. A DASH stream is one long ranged response, so
+     * the server's Content-Length is a chunk, not the stream: a 1080p WEBM read
+     * as 5.6 MB. Bitrate times duration is the extractor's own number for the
+     * whole stream, and 0 when it knows neither (the row then says so).
      */
-    private static long sizeOf(String url) {
-        Long cached = SIZES.get(url);
-        if (cached != null) return cached;
-        long size = probeSize(url);
-        if (size > 0) SIZES.put(url, size);
-        return size < 0 ? 0 : size;
-    }
-
-    /* HEAD first; stream servers that refuse it (403/404) still answer a one
-     * byte ranged GET, whose Content-Range carries the total. */
-    private static long probeSize(String url) {
-        okhttp3.Request head = new okhttp3.Request.Builder().url(url)
-            .head().header("User-Agent", USER_AGENT).build();
-        try (okhttp3.Response response = SIZE_HTTP.newCall(head).execute()) {
-            if (response.isSuccessful()) {
-                long size = parseLong(response.header("Content-Length"));
-                if (size > 0) return size;
-            }
-        } catch (Exception ignored) {
-        }
-        okhttp3.Request ranged = new okhttp3.Request.Builder().url(url)
-            .header("Range", "bytes=0-0").header("User-Agent", USER_AGENT).build();
-        try (okhttp3.Response response = SIZE_HTTP.newCall(ranged).execute()) {
-            String range = response.header("Content-Range");
-            int slash = range == null ? -1 : range.indexOf('/');
-            /* "bytes 0-0/1234" — "*" means the server kept the size to itself. */
-            return slash < 0 ? -1L : parseLong(range.substring(slash + 1));
-        } catch (Exception noSize) {
-            return -1L;
-        }
-    }
-
-    private static long parseLong(String value) {
-        if (value == null) return -1L;
-        try {
-            return Long.parseLong(value.trim());
-        } catch (NumberFormatException error) {
-            return -1L;
-        }
+    private static long estimateSize(long durationSeconds, int bitsPerSecond) {
+        if (durationSeconds <= 0 || bitsPerSecond <= 0) return 0L;
+        return durationSeconds * bitsPerSecond / 8L;
     }
 
     private static String extOf(String mime) {

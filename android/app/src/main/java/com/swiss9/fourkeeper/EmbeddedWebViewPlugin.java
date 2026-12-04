@@ -1879,8 +1879,14 @@ public class EmbeddedWebViewPlugin extends Plugin {
             /* Hardcoded networks were only a probe while the list lookup was
              * unreachable from here; the real host set is checked below. */
             final String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.US);
-            if (adBlockEnabled && isBlockedRequest(host, url)) {
-                return blockedResponse();
+            if (adBlockEnabled) {
+                /* The hosts file is parsed on a background thread at startup, so
+                 * the first page's requests used to race it and one ad-free
+                 * moment was enough for the page to cache its adverts. This runs
+                 * on the WebView IO thread, where waiting one parse is legal. */
+                AdBlockManager manager = adBlockManager;
+                if (manager != null && manager.size() == 0) manager.loadListsFromDisk();
+                if (isBlockedRequest(host, url)) return blockedResponse();
             }
 
             final boolean trackers = trackingProtectionEnabled;
@@ -5422,7 +5428,12 @@ public class EmbeddedWebViewPlugin extends Plugin {
 
     @Override
     protected void handleOnPause() {
-        for (Tab tab : tabs.values()) tab.view.onPause();
+        /* WebView.onPause() also pauses the page's HTML5 playback, so a playing
+         * page keeps its WebView running: that is what makes the sound survive
+         * leaving the app while the notification keeps it controllable. */
+        if (!MainActivity.webVideoPlaying) {
+            for (Tab tab : tabs.values()) tab.view.onPause();
+        }
         super.handleOnPause();
     }
 
@@ -5465,6 +5476,9 @@ public class EmbeddedWebViewPlugin extends Plugin {
         activeTabId = -1;
         instance = null;
         MainActivity.webVideoPlaying = false;
+        /* The page that owned the sound is gone with the activity, so the
+         * notification must stop claiming it is still playing. */
+        MediaPlaybackService.stopWeb(getContext());
         super.handleOnDestroy();
     }
 }

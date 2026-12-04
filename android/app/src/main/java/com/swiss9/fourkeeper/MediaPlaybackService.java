@@ -229,7 +229,12 @@ public class MediaPlaybackService extends Service {
             return START_STICKY;
         }
         if (ACTION_WEB_END.equals(action)) {
-            if (!webMode) return START_STICKY;
+            if (!webMode) {
+                /* Started only to be told there is nothing to end: do not
+                 * linger as an idle started service. */
+                stopSelf();
+                return START_STICKY;
+            }
             webMode = false;
             releaseWebSession();
             stopForegroundNow();

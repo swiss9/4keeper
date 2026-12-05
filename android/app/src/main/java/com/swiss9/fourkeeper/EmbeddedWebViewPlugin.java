@@ -1244,11 +1244,18 @@ public class EmbeddedWebViewPlugin extends Plugin {
             playYtdlpPage(url);
         }
 
+        /* A gesture counts only while this app's window is in front. A page
+         * left in the background must never move the phone's volume or screen. */
+        private boolean windowFocused() {
+            return MainActivity.windowFocused;
+        }
+
         /* Left half of the player gesture: 0..1, or -1 to hand brightness back
          * to the system setting. */
         @JavascriptInterface
         public void setBrightness(float value, String token) {
             if (!secretToken.equals(token)) return;
+            if (!windowFocused()) return;
             Activity activity = getActivity();
             if (activity == null) return;
             final float level = value < 0 ? -1f : Math.max(0.02f, Math.min(1f, value));
@@ -1268,6 +1275,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         @JavascriptInterface
         public void setVolume(float value, String token) {
             if (!secretToken.equals(token)) return;
+            if (!windowFocused()) return;
             try {
                 AudioManager audio = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
                 if (audio == null) return;

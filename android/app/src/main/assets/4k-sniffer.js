@@ -106,6 +106,7 @@
      * Play/Pause and PiP buttons plus the brightness/volume gestures. It lives in
      * the shadow tree, so site CSS can neither style nor hide it. */
     var overlay = d.createElement('div');
+    overlay.id = '4k-overlay';
     overlay.style.cssText = 'position:fixed;display:none;z-index:2147483645;pointer-events:none;'
       + 'font:600 15px system-ui,-apple-system,sans-serif';
 
@@ -116,30 +117,68 @@
     gestureLayer.style.cssText = 'position:absolute;inset:0;background:transparent;'
       + 'pointer-events:auto;touch-action:pan-y';
 
-    /* App colours only: black tile at 70%, white glyph, 8px corner. Top right,
-     * stacked, so the site's own bottom bar (progress, fullscreen, quality) and
-     * the player's centre play button stay clear. */
-    var buttonStyle = 'position:absolute;right:12px;width:44px;height:44px;border:0;'
-      + 'border-radius:8px;background:rgba(0,0,0,.7);color:#fff;cursor:pointer;'
-      + 'padding:0;pointer-events:auto;display:flex;align-items:center;justify-content:center;'
-      + 'font:700 16px/1 system-ui,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.45)';
+    /* Quetta-style bar: one horizontal pill under the player's right edge, in
+     * the app's own palette (#09090b surfaces, #fafafa glyphs, 22px corners).
+     * The site's control bar, centre play button and progress line stay clear. */
+    var pill = d.createElement('div');
+    pill.id = '4k-pill';
+    pill.style.cssText = 'position:absolute;right:10px;display:flex;gap:2px;padding:4px;'
+      + 'border-radius:24px;background:rgba(18,18,20,.82);'
+      + '-webkit-backdrop-filter:blur(18px) saturate(160%);'
+      + 'backdrop-filter:blur(18px) saturate(160%);border:1px solid rgba(255,255,255,.1);'
+      + 'box-shadow:0 10px 28px rgba(0,0,0,.5);pointer-events:auto';
 
-    var playToggle = d.createElement('button');
-    playToggle.type = 'button';
-    playToggle.setAttribute('aria-label', 'Play or pause');
-    playToggle.textContent = '\u25b6';
-    playToggle.style.cssText = buttonStyle + ';top:12px';
+    function glyph(paths, filled) {
+      var svg = d.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('width', '20');
+      svg.setAttribute('height', '20');
+      svg.setAttribute('aria-hidden', 'true');
+      svg.style.cssText = 'display:block';
+      for (var i = 0; i < paths.length; i++) {
+        var path = d.createElementNS('http://www.w3.org/2000/svg', 'path');
+        path.setAttribute('d', paths[i]);
+        if (filled) {
+          path.setAttribute('fill', 'currentColor');
+        } else {
+          path.setAttribute('fill', 'none');
+          path.setAttribute('stroke', 'currentColor');
+          path.setAttribute('stroke-width', '2');
+          path.setAttribute('stroke-linecap', 'round');
+          path.setAttribute('stroke-linejoin', 'round');
+        }
+        svg.appendChild(path);
+      }
+      return svg;
+    }
 
-    var pipBtn = d.createElement('button');
-    pipBtn.type = 'button';
-    pipBtn.setAttribute('aria-label', 'Picture in picture');
-    pipBtn.textContent = '\u25f1';
-    pipBtn.style.cssText = buttonStyle + ';top:64px';
+    function pillButton(label, paths, filled, primary) {
+      var button = d.createElement('button');
+      button.type = 'button';
+      button.setAttribute('aria-label', label);
+      button.style.cssText = 'width:40px;height:40px;border:0;border-radius:20px;cursor:pointer;'
+        + 'padding:0;display:flex;align-items:center;justify-content:center;'
+        + (primary
+          ? 'background:#fafafa;color:#09090b;'
+          : 'background:transparent;color:#f4f4f5;');
+      button.appendChild(glyph(paths, filled));
+      return button;
+    }
+
+    var downloadBtn = pillButton('Download this media',
+      ['M12 4v10', 'M8 10l4 4 4-4', 'M5 19h14'], false, false);
+    var playToggle = pillButton('Play or pause', ['M8 5v14l11-7.5z'], true, true);
+    var pipBtn = pillButton('Picture in picture',
+      ['M4 5h16v14H4z', 'M11 11h6v5h-6z'], false, false);
+    pill.appendChild(downloadBtn);
+    pill.appendChild(playToggle);
+    pill.appendChild(pipBtn);
 
     var hud = d.createElement('div');
     hud.style.cssText = 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);'
-      + 'min-width:132px;padding:10px 14px;border-radius:14px;background:rgba(9,9,11,.8);'
-      + 'color:#fafafa;font:600 13px system-ui,sans-serif;text-align:center;opacity:0;'
+      + 'min-width:136px;padding:10px 14px;border-radius:16px;background:rgba(21,21,25,.88);'
+      + 'border:1px solid rgba(255,255,255,.1);color:#f4f4f5;'
+      + 'font:600 13px system-ui,-apple-system,sans-serif;text-align:center;opacity:0;'
       + 'transition:opacity .18s ease;pointer-events:none';
     var hudLabel = d.createElement('div');
     var hudBar = d.createElement('div');
@@ -153,8 +192,7 @@
 
     overlay.appendChild(gestureLayer);
     overlay.appendChild(hud);
-    overlay.appendChild(playToggle);
-    overlay.appendChild(pipBtn);
+    overlay.appendChild(pill);
 
     var lastReported = null;
     /* The page's own player is the source of truth: PiP entry, the background
@@ -198,7 +236,12 @@
 
     function paint() {
       var video = biggestVideo();
-      playToggle.textContent = video && !video.paused ? '\u23f8' : '\u25b6';
+      var playing = !!video && !video.paused;
+      clear(playToggle);
+      playToggle.appendChild(playing
+        ? glyph(['M7 5h3.5v14H7z', 'M13.5 5H17v14h-3.5z'], true)
+        : glyph(['M8 5v14l11-7.5z'], true));
+      playToggle.setAttribute('aria-label', playing ? 'Pause' : 'Play');
       reportState(video);
     }
 
@@ -210,6 +253,11 @@
       if (video.paused) video.play();
       else video.pause();
       setTimeout(paint, 120);
+    };
+    downloadBtn.onclick = function (event) {
+      event.stopPropagation();
+      event.preventDefault();
+      openSheet();
     };
     pipBtn.onclick = function (event) {
       event.stopPropagation();
@@ -232,13 +280,28 @@
       if (event.target && event.target.tagName === 'VIDEO') paint();
     }, true);
 
+    /* The overlay follows only a player the user is actually watching: a feed
+     * preview, a hover thumbnail or a video scrolled out of view never gets it. */
+    var activeVideo = null;
+
+    function visibleBox(video) {
+      var r = video.getBoundingClientRect();
+      if (r.width < 160 || r.height < 90) return null;
+      if (r.width < window.innerWidth * 0.5) return null;
+      /* At least 60% of the video inside the viewport: a card half behind the
+       * bottom bar is not something the user is watching. */
+      var shown = Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0);
+      if (shown < Math.min(r.height, window.innerHeight) * 0.6) return null;
+      return r;
+    }
+
     function biggestVideo() {
       var best = null;
       var area = 0;
       var videos = d.querySelectorAll('video');
       for (var i = 0; i < videos.length; i++) {
-        var r = videos[i].getBoundingClientRect();
-        if (r.width < 160 || r.height < 90) continue;
+        var r = visibleBox(videos[i]);
+        if (!r) continue;
         if (r.width * r.height <= area) continue;
         area = r.width * r.height;
         best = videos[i];
@@ -246,25 +309,70 @@
       return best;
     }
 
-    /* The overlay covers the player exactly, so the buttons sit on its corners
-     * and the gesture zone is the video itself. */
+    /* Controls exist for a video that plays, or played and was paused here.
+     * A muted looping preview is site chrome, not the video the user opened. */
+    function watching(video) {
+      if (!video || video.ended) return false;
+      if (d.visibilityState === 'hidden') return false;
+      if (video.muted && video.loop) return false;
+      if (!video.paused) {
+        activeVideo = video;
+        return true;
+      }
+      return video === activeVideo;
+    }
+
+    /* Quetta placement: the pill hangs under the player's right edge, over the
+     * page below it. A player that reaches the screen bottom (fullscreen,
+     * landscape) keeps the pill inside its lower-right corner instead. */
     function placePlay() {
       var video = biggestVideo();
-      if (!video) {
+      if (!watching(video)) {
         overlay.style.display = 'none';
+        syncFab();
         return;
       }
       var r = video.getBoundingClientRect();
+      var h = r.height;
+      var top = r.bottom + 56 <= window.innerHeight ? h + 8 : h - 56;
       overlay.style.display = 'block';
       overlay.style.left = Math.round(r.left) + 'px';
       overlay.style.top = Math.round(r.top) + 'px';
       overlay.style.width = Math.round(r.width) + 'px';
       overlay.style.height = Math.round(r.height) + 'px';
+      pill.style.top = Math.max(8, Math.round(top)) + 'px';
       /* A player that fills most of the screen owns its drags; a small sticky
        * one leaves vertical scrolling to the page. */
-      gestureLayer.style.touchAction = r.height >= window.innerHeight * 0.55 ? 'none' : 'pan-y';
+      gestureLayer.style.touchAction = h >= window.innerHeight * 0.55 ? 'none' : 'pan-y';
+      syncFab();
       paint();
     }
+
+    /* One floating entry point: the pill while watching, the media button
+     * everywhere else, never both. */
+    function syncFab() {
+      var has = items.length || d.querySelector('video') || isYtdlp(location.href);
+      fab.style.display = has && overlay.style.display !== 'block' ? 'flex' : 'none';
+    }
+
+    /* Leaving the page or the app takes the overlay and any half-finished drag
+     * with it, so nothing keeps steering the phone from a hidden page. */
+    function asleep() {
+      gesture = null;
+      hud.style.opacity = '0';
+      if (hudTimer) {
+        clearTimeout(hudTimer);
+        hudTimer = null;
+      }
+      overlay.style.display = 'none';
+      syncFab();
+    }
+    d.addEventListener('visibilitychange', function () {
+      if (d.visibilityState === 'hidden') asleep();
+      else placePlay();
+    });
+    window.addEventListener('blur', asleep);
+    window.addEventListener('focus', placePlay);
     window.addEventListener('scroll', placePlay, { passive: true, capture: true });
     window.addEventListener('resize', placePlay);
     root.appendChild(overlay);
@@ -303,18 +411,25 @@
       if (!touch) return;
       var box = gestureLayer.getBoundingClientRect();
       var left = touch.clientX < box.left + box.width / 2;
+      var video = biggestVideo();
       gesture = {
         x: touch.clientX,
         y: touch.clientY,
         left: left,
         height: Math.max(200, box.height),
         fired: false,
-        level: mediaLevel(left ? 'brightness' : 'volume')
+        /* Only a playing player on a visible page takes a level drag. Every
+         * other tap is forwarded to the site untouched. */
+        noDrag: !video || video.paused || video.ended || d.visibilityState === 'hidden',
+        level: 0
       };
+      if (!gesture.noDrag) {
+        gesture.level = mediaLevel(left ? 'brightness' : 'volume');
+      }
     }, { passive: true });
 
     gestureLayer.addEventListener('touchmove', function (event) {
-      if (!gesture) return;
+      if (!gesture || gesture.noDrag) return;
       var touch = event.touches && event.touches[0];
       if (!touch) return;
       var delta = touch.clientY - gesture.y;
@@ -728,7 +843,7 @@
         list.appendChild(emptyLine('No direct stream found yet.'));
       }
       badge.textContent = String(items.length + (page ? 1 : 0));
-      fab.style.display = 'flex';
+      syncFab();
     }
 
     fab.onclick = openSheet;
@@ -791,7 +906,8 @@
           items = [];
           render();
           setTimeout(render, 2000);
-        } else if (fab.style.display === 'none' && d.querySelector('video')) {
+        } else if (fab.style.display === 'none' && overlay.style.display !== 'block'
+          && d.querySelector('video')) {
           /* A player that appears after the first render (SPA, lazy iframe)
            * still gets the button. */
           render();

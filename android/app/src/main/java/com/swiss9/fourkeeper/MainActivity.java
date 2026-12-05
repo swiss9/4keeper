@@ -13,6 +13,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.Log;
 import android.util.Rational;
+import android.view.WindowManager;
 import android.widget.Toast;
 
 import androidx.activity.EdgeToEdge;
@@ -32,6 +33,29 @@ public class MainActivity extends BridgeActivity {
     /** Set by the page's own player through the browser plugin: a video is
      * playing, so leaving the app goes to PiP instead of the home screen. */
     public static volatile boolean webVideoPlaying;
+
+    /** True while this window owns input focus: the page's brightness and
+     * volume drags only apply then, never from a page left in the background. */
+    public static volatile boolean windowFocused;
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        windowFocused = hasFocus;
+    }
+
+    /* A brightness drag belongs to this visit, so leaving the app hands the
+     * screen back to the system setting. PiP keeps the video visible and keeps
+     * the level. */
+    @Override
+    public void onPause() {
+        super.onPause();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode()) return;
+        WindowManager.LayoutParams params = getWindow().getAttributes();
+        if (params.screenBrightness < 0) return;
+        params.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE;
+        getWindow().setAttributes(params);
+    }
 
     /** The size the page's player reported, for the PiP window's shape. */
     public static volatile int webVideoWidth;

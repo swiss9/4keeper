@@ -1737,6 +1737,18 @@ public class EmbeddedWebViewPlugin extends Plugin {
     /* The one AdBlock decision, shared by the tab's WebViewClient and the service
      * worker client: a worker's own fetches never reach the former. */
     private boolean blocksRequest(String url, String host, boolean mainFrame, String documentHost) {
+        try {
+            return decide(url, host, mainFrame, documentHost);
+        } catch (Exception error) {
+            /* This runs inside a WebView callback (the service worker client has
+             * its own thread); an exception escaping one of those kills the
+             * process. Failing open keeps the page alive. */
+            Log.w(TAG, "AdBlock decision failed for " + host, error);
+            return false;
+        }
+    }
+
+    private boolean decide(String url, String host, boolean mainFrame, String documentHost) {
         /* Network rules never block a main-frame navigation: EasyList matches
          * tracking-redirect URLs like google.com/goto?url=..., which Google uses
          * for normal search-result clicks, and a 403 on the main document kills
@@ -1906,10 +1918,16 @@ public class EmbeddedWebViewPlugin extends Plugin {
      * which is what surfaces as ERR_NAME_NOT_RESOLVED on the first page after
      * reopening. Dropping both makes the next request start clean. */
     static void flushDnsCache() {
-        EmbeddedWebViewPlugin plugin = instance;
-        if (plugin == null) return;
-        plugin.dohClient = null;
-        plugin.proxyClient.connectionPool().evictAll();
+        try {
+            EmbeddedWebViewPlugin plugin = instance;
+            if (plugin == null) return;
+            plugin.dohClient = null;
+            plugin.proxyClient.connectionPool().evictAll();
+        } catch (Exception error) {
+            /* Called from WebView callbacks: a failed flush must never be the
+             * reason the app dies. */
+            Log.w(TAG, "DNS flush failed", error);
+        }
     }
 
     private void injectFingerprintScript(WebView view) {
@@ -2063,6 +2081,9 @@ public class EmbeddedWebViewPlugin extends Plugin {
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
             if (!request.isForMainFrame()) return;
+            /* The resolver gave up on a name: drop the pooled connections and
+             * the DoH client so the user's retry starts from a clean state. */
+            if (error.getErrorCode() == ERROR_HOST_LOOKUP) flushDnsCache();
             String failedUrl = request.getUrl().toString();
             String message = String.valueOf(error.getDescription());
             JSObject data = new JSObject();
@@ -3011,7 +3032,14 @@ public class EmbeddedWebViewPlugin extends Plugin {
         }
         if (data.has("isFingerprintBlockEnabled")) fingerprintBlockEnabled = data.optBoolean("isFingerprintBlockEnabled", true);
         if (data.has("doNotTrack")) doNotTrack = data.optBoolean("doNotTrack", true);
-        if (data.has("dnsOverHttps")) dohEnabled = data.optBoolean("dnsOverHttps", false);
+        if (data.has("dnsOverHttps")) {
+            boolean enabled = data.optBoolean("dnsOverHttps", false);
+            if (enabled != dohEnabled) {
+                dohEnabled = enabled;
+                /* Sockets opened through the old resolver are now wrong. */
+                flushDnsCache();
+            }
+        }
         if (data.has("dohProvider")) {
             String provider = data.optString("dohProvider", "cloudflare");
             String custom = data.optString("dohCustomUrl", dohCustomUrl).trim();
@@ -3019,7 +3047,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 dohProvider = provider;
                 dohCustomUrl = custom;
                 /* The cached client is pinned to the old endpoint. */
-                dohClient = null;
+                flushDnsCache();
             }
         }
         if (data.has("speedLimit")) {

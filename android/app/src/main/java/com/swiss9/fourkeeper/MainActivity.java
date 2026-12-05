@@ -9,8 +9,11 @@ import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.util.Rational;
+import android.widget.Toast;
 
 import androidx.activity.EdgeToEdge;
 import androidx.activity.SystemBarStyle;
@@ -123,6 +126,7 @@ public class MainActivity extends BridgeActivity {
             navigationBarStyle
         );
         registerPlugin(EmbeddedWebViewPlugin.class);
+        installCrashHandler();
         super.onCreate(savedInstanceState);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             getWindow().setStatusBarContrastEnforced(false);
@@ -131,12 +135,24 @@ public class MainActivity extends BridgeActivity {
         Log.d(TAG, "Download folder: " + downloadFolder(this).getAbsolutePath());
     }
 
-    @Override
-    public void onResume() {
-        super.onResume();
-        /* DNS and pooled connections kept from before the app was backgrounded
-         * answer from the network the phone had then, which is what shows up as
-         * ERR_NAME_NOT_RESOLVED on the first page after reopening. */
-        EmbeddedWebViewPlugin.flushDnsCache();
+    /* The app dies before any UI can report why, so Logcat is the only witness:
+     * "CRASH Fatal" plus the full stack is what makes the next report usable. */
+    private void installCrashHandler() {
+        final Thread.UncaughtExceptionHandler previous =
+            Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+            Log.e("CRASH", "Fatal", error);
+            try {
+                Runnable toast = () -> Toast.makeText(
+                    getApplicationContext(), "Crashed: " + error, Toast.LENGTH_LONG).show();
+                /* A crash on the main thread never runs a posted toast. */
+                if (Looper.myLooper() == Looper.getMainLooper()) toast.run();
+                else new Handler(Looper.getMainLooper()).post(toast);
+            } catch (Exception ignored) {
+            }
+            /* Still die: a handler that swallows a crash leaves the app in an
+             * unknown state, and the stack has already been logged. */
+            if (previous != null) previous.uncaughtException(thread, error);
+        });
     }
 }

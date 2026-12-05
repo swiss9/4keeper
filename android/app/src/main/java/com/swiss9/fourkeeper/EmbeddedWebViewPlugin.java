@@ -92,14 +92,11 @@ import org.json.JSONObject;
 import kotlin.Unit;
 import kotlin.jvm.functions.Function3;
 
-import okhttp3.Dns;
-import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
-import okhttp3.dnsoverhttps.DnsOverHttps;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -111,9 +108,7 @@ import java.io.OutputStream;
 import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
 import java.net.HttpURLConnection;
-import java.net.InetAddress;
 import java.net.URL;
-import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -592,18 +587,10 @@ public class EmbeddedWebViewPlugin extends Plugin {
     private volatile long engineBlockCalls;
     private volatile String lastBlockedUrl = "";
     private volatile boolean doNotTrack = true;
-    /* DoH only covers the requests OkHttp proxies; whatever stays native keeps
-     * the WebView's own system resolver. */
-    private volatile boolean dohEnabled = false;
-    /** Which DoH endpoint {@link #getDohClient()} asks; see {@link #dohUrl}. */
-    private volatile String dohProvider = "adguard";
-    /** Used when the provider is "custom"; anything but https:// is ignored. */
-    private volatile String dohCustomUrl = "";
     private final OkHttpClient proxyClient = new OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .build();
-    private volatile OkHttpClient dohClient;
     private boolean fingerprintBlockEnabled = true;
     private boolean desktopMode = false;
     private boolean pinchZoomEnabled = true;
@@ -691,9 +678,6 @@ public class EmbeddedWebViewPlugin extends Plugin {
         trackingProtectionEnabled = prefs.getBoolean("trackingProtectionEnabled", true);
         adBlockEnabled = prefs.getBoolean("adBlockEnabled", true);
         doNotTrack = prefs.getBoolean("doNotTrack", true);
-        dohEnabled = prefs.getBoolean("dohEnabled", false);
-        dohProvider = prefs.getString("dohProvider", "adguard");
-        dohCustomUrl = prefs.getString("dohCustomUrl", "");
         fingerprintBlockEnabled = prefs.getBoolean("fingerprintBlockEnabled", true);
         desktopMode = prefs.getBoolean("desktopMode", false);
         pinchZoomEnabled = prefs.getBoolean("pinchZoomEnabled", true);
@@ -722,9 +706,6 @@ public class EmbeddedWebViewPlugin extends Plugin {
             }
         }
         installServiceWorkerAdBlock();
-        /* Built before any tab exists: an unusable endpoint must be known and
-         * fallen back from at startup, not in the middle of a navigation. */
-        if (dohEnabled) getDohClient();
         downloadExecutor = Executors.newFixedThreadPool(4);
         probeExecutor = Executors.newSingleThreadExecutor();
         ytdlpExecutor = Executors.newSingleThreadExecutor();
@@ -877,9 +858,6 @@ public class EmbeddedWebViewPlugin extends Plugin {
             .putBoolean("trackingProtectionEnabled", trackingProtectionEnabled)
             .putBoolean("adBlockEnabled", adBlockEnabled)
             .putBoolean("doNotTrack", doNotTrack)
-            .putBoolean("dohEnabled", dohEnabled)
-            .putString("dohProvider", dohProvider)
-            .putString("dohCustomUrl", dohCustomUrl)
             .putInt("speedLimit", speedLimitKb)
             .putBoolean("fingerprintBlockEnabled", fingerprintBlockEnabled)
             .putBoolean("desktopMode", desktopMode)
@@ -1847,8 +1825,8 @@ public class EmbeddedWebViewPlugin extends Plugin {
         }
     }
 
-    /* Link taps never pass through loadPage(), so DNT and DoH are applied to
-     * the WebView's own requests here, on its IO thread. Anything OkHttp cannot
+    /* Link taps never pass through loadPage(), so DNT is applied to the
+     * WebView's own requests here, on its IO thread. Anything OkHttp cannot
      * reproduce exactly (POST bodies, byte ranges, downloads, media streams) is
      * left to the WebView's native networking. Returns null in that case and on
      * any failure, which also makes the WebView fall back to its own stack.
@@ -1886,7 +1864,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             if (doNotTrack) {
                 builder.header("DNT", "1").header("Sec-GPC", "1");
             }
-            OkHttpClient client = dohEnabled ? getDohClient() : proxyClient;
+            OkHttpClient client = proxyClient;
             Response response = client.newCall(builder.build()).execute();
             for (String setCookie : response.headers("Set-Cookie")) {
                 CookieManager.getInstance().setCookie(url, setCookie);
@@ -1917,87 +1895,6 @@ public class EmbeddedWebViewPlugin extends Plugin {
             return new WebResourceResponse(mime, charset, response.code(), response.message(), headers, stream);
         } catch (Exception error) {
             return null;
-        }
-    }
-
-    /* One endpoint per provider; the selector in Browser settings only picks
-     * which of these OkHttp asks. Unknown values fall back to Cloudflare. */
-    private static String dohUrl(String provider, String custom) {
-        if ("custom".equals(provider)) {
-            String url = custom == null ? "" : custom.trim();
-            /* A plain-http resolver would send every lookup in the clear. */
-            if (url.startsWith("https://")) return url;
-        }
-        if ("google".equals(provider)) return "https://dns.google/dns-query";
-        if ("quad9".equals(provider)) return "https://dns.quad9.net/dns-query";
-        if ("adguard".equals(provider)) return "https://dns.adguard-dns.com/dns-query";
-        return "https://cloudflare-dns.com/dns-query";
-    }
-
-    /* A DoH endpoint that the network cannot reach must not cost the user a page:
-     * every lookup that fails falls back to the system resolver instead of
-     * failing the request, which is what made the first loads after launch hang
-     * until the resolver was dropped. */
-    private static final class FallbackDns implements Dns {
-        private final Dns primary;
-
-        FallbackDns(Dns primary) {
-            this.primary = primary;
-        }
-
-        @Override
-        public List<InetAddress> lookup(String hostname) throws UnknownHostException {
-            try {
-                List<InetAddress> answer = primary.lookup(hostname);
-                if (answer != null && !answer.isEmpty()) return answer;
-            } catch (IOException ignored) {
-                /* Fall through to the system resolver. */
-            }
-            return Dns.SYSTEM.lookup(hostname);
-        }
-    }
-
-    /* The selected provider's DoH endpoint resolves the names OkHttp connects to.
-     * shortcut: IPv6 answers are dropped, because a network without a working
-     * IPv6 route made OkHttp spend a connect timeout per address before falling
-     * back; revisit if IPv6-only networks must work. */
-    private OkHttpClient getDohClient() {
-        OkHttpClient client = dohClient;
-        if (client == null) {
-            try {
-                DnsOverHttps dns = new DnsOverHttps.Builder()
-                    .client(new OkHttpClient())
-                    .url(HttpUrl.get(dohUrl(dohProvider, dohCustomUrl)))
-                    .resolvePrivateAddresses(true)
-                    .includeIPv6(false)
-                    .build();
-                client = proxyClient.newBuilder().dns(new FallbackDns(dns)).build();
-                dohClient = client;
-            } catch (Exception error) {
-                /* A rejected endpoint must not take the browser down with it:
-                 * the system resolver is the fallback, and the field stays null
-                 * so the next request tries DoH again. */
-                Log.w(TAG, "DoH unavailable, using system DNS", error);
-                return proxyClient;
-            }
-        }
-        return client;
-    }
-
-    /* Called from onResume: a pooled connection and a resolver answer kept from
-     * before the app was backgrounded belong to the network the phone had then,
-     * which is what surfaces as ERR_NAME_NOT_RESOLVED on the first page after
-     * reopening. Dropping both makes the next request start clean. */
-    static void flushDnsCache() {
-        try {
-            EmbeddedWebViewPlugin plugin = instance;
-            if (plugin == null) return;
-            plugin.dohClient = null;
-            plugin.proxyClient.connectionPool().evictAll();
-        } catch (Exception error) {
-            /* Called from WebView callbacks: a failed flush must never be the
-             * reason the app dies. */
-            Log.w(TAG, "DNS flush failed", error);
         }
     }
 
@@ -2153,9 +2050,6 @@ public class EmbeddedWebViewPlugin extends Plugin {
         @Override
         public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
             if (!request.isForMainFrame()) return;
-            /* The resolver gave up on a name: drop the pooled connections and
-             * the DoH client so the user's retry starts from a clean state. */
-            if (error.getErrorCode() == ERROR_HOST_LOOKUP) flushDnsCache();
             String failedUrl = request.getUrl().toString();
             String message = String.valueOf(error.getDescription());
             JSObject data = new JSObject();
@@ -2184,11 +2078,10 @@ public class EmbeddedWebViewPlugin extends Plugin {
              * every request the app makes passes through here. Proxying through
              * OkHttp costs a fresh TLS handshake per connection and bypasses the
              * WebView's connection pool, HTTP/2 and disk cache; doing that for
-             * every sub-resource is what made pages take 4-8 seconds. Only
-             * requests that genuinely need OkHttp are proxied: DoH (the system
-             * resolver cannot use it) and the main document when the DoNotTrack
-             * header has to ride along. Everything else stays native after one
-             * in-memory host lookup. */
+             * every sub-resource is what made pages take 4-8 seconds. Only the
+             * main document is proxied, and only when the DoNotTrack header has
+             * to ride along. Everything else stays native after one in-memory
+             * host lookup. */
             final Uri uri = request.getUrl();
             if (uri == null) return null;
             final String url = uri.toString();
@@ -2210,15 +2103,15 @@ public class EmbeddedWebViewPlugin extends Plugin {
              * Without the sniff, a blob/MSE player and a first-party HLS never
              * reach the list at all. */
             final boolean sniff = snifferEnabled;
-            if (!trackers && !dohEnabled && !documentHeader && !sniff) return null;
+            if (!trackers && !documentHeader && !sniff) return null;
             if (!mainFrame) {
                 /* Host and path are both checked: a tracker on a first-party
                  * host only shows up in the path. */
                 if (trackers && (isTracker(host) || isTrackerPath(url))) return blockedResponse();
                 if (sniff) detectMediaRequest(tabId, request);
             }
-            /* Only DoH and the DoNotTrack main document reach the proxy. */
-            if (dohEnabled || documentHeader) {
+            /* Only the DoNotTrack main document reaches the proxy. */
+            if (documentHeader) {
                 WebResourceResponse response = proxiedResponse(request);
                 if (response != null) return response;
             }
@@ -3143,24 +3036,6 @@ public class EmbeddedWebViewPlugin extends Plugin {
         }
         if (data.has("isFingerprintBlockEnabled")) fingerprintBlockEnabled = data.optBoolean("isFingerprintBlockEnabled", true);
         if (data.has("doNotTrack")) doNotTrack = data.optBoolean("doNotTrack", true);
-        if (data.has("dnsOverHttps")) {
-            boolean enabled = data.optBoolean("dnsOverHttps", false);
-            if (enabled != dohEnabled) {
-                dohEnabled = enabled;
-                /* Sockets opened through the old resolver are now wrong. */
-                flushDnsCache();
-            }
-        }
-        if (data.has("dohProvider")) {
-            String provider = data.optString("dohProvider", "cloudflare");
-            String custom = data.optString("dohCustomUrl", dohCustomUrl).trim();
-            if (!provider.equals(dohProvider) || !custom.equals(dohCustomUrl)) {
-                dohProvider = provider;
-                dohCustomUrl = custom;
-                /* The cached client is pinned to the old endpoint. */
-                flushDnsCache();
-            }
-        }
         if (data.has("speedLimit")) {
             speedLimitKb = Math.max(0, data.optInt("speedLimit", 0));
             /* A cap changed while files are running applies to them too. */

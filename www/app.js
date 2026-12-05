@@ -88,10 +88,6 @@ const DEFAULT_SETTINGS = {
   adblockCustomLists: [],
   fingerprintBlock: true,
   doNotTrack: true,
-  /* Sends WebView traffic through OkHttp with the selected DoH resolver. */
-  dnsOverHttps: false,
-  dohProvider: 'adguard',
-  dohCustomUrl: '',
   safeBrowsing: true,
   cookies: 'all',
   javaScript: true,
@@ -1585,9 +1581,6 @@ function pushNativeSettings(reload) {
     isAdBlockEnabled: !!settings.adBlock,
     isFingerprintBlockEnabled: !!settings.fingerprintBlock,
     doNotTrack: !!settings.doNotTrack,
-    dnsOverHttps: !!settings.dnsOverHttps,
-    dohProvider: settings.dohProvider || 'adguard',
-    dohCustomUrl: settings.dohCustomUrl || '',
     speedLimit: Number(settings.speedLimit) || 0,
     connectionsPerFile: Number(settings.connectionsPerFile) || 1,
     zoomControls: !!settings.zoomControls,
@@ -1620,9 +1613,6 @@ const NATIVE_SETTING_KEYS = [
   'adBlock',
   'fingerprintBlock',
   'doNotTrack',
-  'dnsOverHttps',
-  'dohProvider',
-  'dohCustomUrl',
   'speedLimit',
   'connectionsPerFile',
   'zoomControls',
@@ -4731,49 +4721,6 @@ function connectionsLabel() {
   return value + (value === 1 ? ' connection' : ' connections');
 }
 
-const DOH_PROVIDERS = [
-  { value: 'cloudflare', label: 'Cloudflare', desc: '1.1.1.1 — fastest' },
-  { value: 'google', label: 'Google', desc: '8.8.8.8' },
-  { value: 'quad9', label: 'Quad9', desc: '9.9.9.9 — blocks malware domains' },
-  { value: 'adguard', label: 'AdGuard', desc: '94.140.14.14 — blocks ads and trackers' },
-  { value: 'custom', label: 'Custom', desc: 'Your own DoH endpoint (https://…)' }
-];
-
-function dohProviderLabel() {
-  if (settings.dohProvider === 'custom') {
-    try {
-      return settings.dohCustomUrl ? new URL(settings.dohCustomUrl).host : 'Custom';
-    } catch (error) {
-      return 'Custom';
-    }
-  }
-  const found = DOH_PROVIDERS.find((item) => item.value === settings.dohProvider);
-  return found ? found.label : 'AdGuard';
-}
-
-function openCustomDohDialog() {
-  openDialog({
-    title: 'Custom DNS over HTTPS',
-    message: 'Paste the DoH endpoint. It must start with https://.',
-    body: `<input class="text-input" id="dohCustomInput" type="url" inputmode="url" autocomplete="off"
-      placeholder="https://dns.example.com/dns-query" aria-label="Custom DoH URL"
-      value="${escapeHtml(settings.dohCustomUrl || '')}">`,
-    confirmLabel: 'Save',
-    onConfirm: () => {
-      const input = document.getElementById('dohCustomInput');
-      const url = (input && input.value ? input.value : '').trim();
-      if (!/^https:\/\/[^\s/]+/i.test(url)) {
-        throw new Error('The DoH URL must start with https://');
-      }
-      updateSetting({ dohProvider: 'custom', dohCustomUrl: url }, { rerender: true, toastMessage: 'DNS provider updated' });
-    }
-  });
-  window.setTimeout(() => {
-    const input = document.getElementById('dohCustomInput');
-    if (input) input.focus();
-  }, 60);
-}
-
 /* Two separate settings trees:
  *  - 'app'     → Downloader settings (folder, speed, parallel downloads, theme)
  *  - 'browser' → Browser settings (search engine, desktop mode, JavaScript, data)
@@ -5112,8 +5059,6 @@ function settingsPagePrivacy() {
       ${settingRowToggle('fingerprintBlock', 'Fingerprint Protection', 'Spoof device details and canvas output')}
       ${settingRowToggle('trackingProtection', 'Tracking protection', 'Block known tracking hosts')}
       ${settingRowToggle('doNotTrack', 'Do Not Track', 'Send DNT and Global Privacy Control headers')}
-      ${settingRowToggle('dnsOverHttps', 'DNS over HTTPS', 'Encrypt DNS lookups instead of using the system resolver')}
-      ${settingRowButton('shield', 'DNS provider', 'Resolver used while DoH is on', dohProviderLabel(), 'dnsProvider')}
       ${settingRowToggle('safeBrowsing', 'Safe Browsing', 'Warn about dangerous sites')}
     `) +
     settingSection('AdBlock Filter Lists', `
@@ -5341,15 +5286,6 @@ function handleSettingsAction(action) {
         { value: 'comfortable', label: 'Comfortable', desc: 'More breathing room' },
         { value: 'compact', label: 'Compact', desc: 'More rows on screen' }
       ], settings.density, (value) => updateSetting({ density: value }, { rerender: true }));
-      break;
-    case 'dnsProvider':
-      openChoice('DNS provider', DOH_PROVIDERS, settings.dohProvider || 'adguard', (value) => {
-        if (value === 'custom') {
-          openCustomDohDialog();
-          return;
-        }
-        updateSetting({ dohProvider: value }, { rerender: true, toastMessage: 'DNS provider updated' });
-      });
       break;
     case 'engine':
       openChoice('Search engine', Object.entries(ENGINES).map(([value, item]) => ({

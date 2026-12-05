@@ -766,7 +766,10 @@ public final class FilterEngine {
 
         boolean matches(char[] url, int type, int hostStart, int hostEnd,
                         String host, String documentHost) {
-            if (typeMask != 0 && type != 0 && (typeMask & type) == 0) return false;
+            /* A typed rule only matches a request whose type is known and
+             * allowed. An unknown type is not a wildcard: `*$ping,third-party`
+             * must never block a videoplayback URL that has no extension. */
+            if (typeMask != 0 && (typeMask & type) == 0) return false;
             if (party != PARTY_ANY) {
                 boolean thirdParty = isThirdParty(host, documentHost);
                 if (party == PARTY_THIRD && !thirdParty) return false;

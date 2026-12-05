@@ -5042,9 +5042,73 @@ async function requestBatteryOptimizationExemption() {
   }
 }
 
+function adBlockStatusLine(status) {
+  const state = status.engineReady ? 'ready' : (status.loadError ? 'error' : 'loading');
+  const hosts = Number(status.hostsBlocked) > 0 ? Number(status.hostsBlocked) : 0;
+  return `Engine: ${state} · ${Number(status.networkRules) || 0} network rules · ${hosts} hosts`;
+}
+
+let adBlockStatusRetrying = false;
+
+async function loadAdBlockStatus() {
+  const line = $('adblockEngineStatus');
+  let status = null;
+  try {
+    status = (await callPlugin('adBlockStatus')) || {};
+  } catch (error) {
+    if (line && line.isConnected) line.textContent = 'Engine: unavailable';
+    return null;
+  }
+  if (line && line.isConnected) line.textContent = adBlockStatusLine(status);
+  /* Parsing takes a second after launch: one retry beats a stale "loading". */
+  if (!status.engineReady && !status.loadError && !adBlockStatusRetrying) {
+    adBlockStatusRetrying = true;
+    setTimeout(() => {
+      adBlockStatusRetrying = false;
+      loadAdBlockStatus();
+    }, 1500);
+  }
+  return status;
+}
+
+async function runAdBlockDiagnostics(button) {
+  if (button) button.setAttribute('aria-busy', 'true');
+  try {
+    const status = (await callPlugin('adBlockStatus')) || {};
+    const line = $('adblockEngineStatus');
+    if (line && line.isConnected) line.textContent = adBlockStatusLine(status);
+    const block = $('adblockDiagnostics');
+    if (block) {
+      const lines = [];
+      Object.keys(status || {}).forEach((key) => {
+        const value = status[key];
+        if (key === 'probe' && value && typeof value === 'object') {
+          Object.keys(value).forEach((probeKey) => lines.push(`probe.${probeKey} = ${value[probeKey]}`));
+        } else {
+          lines.push(`${key} = ${value}`);
+        }
+      });
+      block.textContent = lines.join('\n');
+      block.hidden = false;
+    }
+  } catch (error) {
+    toast((error && error.message ? String(error.message) : 'Diagnostics failed').slice(0, 160));
+  } finally {
+    if (button && button.isConnected) button.removeAttribute('aria-busy');
+  }
+}
+
 function settingsPagePrivacy() {
   return settingSection('Protection', `
       ${settingRowToggle('adBlock', 'Ad & Tracker Blocking', 'Block ad networks and hide ad containers')}
+      <div class="setting-row static">
+        <span class="setting-text">
+          <span class="setting-label">Engine status</span>
+          <span class="setting-desc" id="adblockEngineStatus">Checking…</span>
+        </span>
+      </div>
+      <button class="cookie-help-link" type="button" data-action="adblockDiagnostics">Run diagnostics</button>
+      <pre class="setting-note" id="adblockDiagnostics" style="overflow-x:auto" hidden></pre>
       ${settingRowToggle('fingerprintBlock', 'Fingerprint Protection', 'Spoof device details and canvas output')}
       ${settingRowToggle('trackingProtection', 'Tracking protection', 'Block known tracking hosts')}
       ${settingRowToggle('doNotTrack', 'Do Not Track', 'Send DNT and Global Privacy Control headers')}
@@ -5166,6 +5230,7 @@ function showSettingsSection(section) {
     about: 'About 4Keeper'
   })[section] || 'Settings';
   dom.settingsPage.scrollTop = 0;
+  if (section === 'privacy') loadAdBlockStatus();
 }
 
 function rerenderSettings() {
@@ -5201,6 +5266,9 @@ function handleSettingsAction(action) {
   switch (action) {
     case 'adblockUpdate':
       updateAdBlockFilters(dom.settingsPage.querySelector('[data-action="adblockUpdate"]'));
+      break;
+    case 'adblockDiagnostics':
+      runAdBlockDiagnostics(dom.settingsPage.querySelector('[data-action="adblockDiagnostics"]'));
       break;
     case 'ytdlpUpdate':
       updateYtdlpCore(dom.settingsPage.querySelector('[data-action="ytdlpUpdate"]'));

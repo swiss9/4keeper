@@ -97,6 +97,8 @@ public final class FilterEngine {
     private final AtomicBoolean loading = new AtomicBoolean(false);
     /** Swapped whole on every rebuild; readers never see a half-built engine. */
     private volatile Snapshot snapshot;
+    /** Last load failure, shown by the in-app diagnostics readout. */
+    private volatile String lastLoadError;
     private final Map<String, String> cosmeticCache =
         new LinkedHashMap<String, String>(8, 0.75f, true) {
             @Override
@@ -125,6 +127,32 @@ public final class FilterEngine {
 
     public boolean isReady() {
         return snapshot != null;
+    }
+
+    /* Read-only counters for the diagnostics readout: plain field reads. */
+    public int networkRuleCount() {
+        Snapshot snap = snapshot;
+        return snap == null ? 0 : snap.networkCount;
+    }
+
+    public int cosmeticRuleCount() {
+        Snapshot snap = snapshot;
+        return snap == null ? 0 : snap.cosmeticCount;
+    }
+
+    public int exceptionRuleCount() {
+        Snapshot snap = snapshot;
+        return snap == null ? 0 : snap.exceptionCount;
+    }
+
+    public int genericRuleCount() {
+        Snapshot snap = snapshot;
+        return snap == null ? 0 : snap.generic.length;
+    }
+
+    /** Null when the last load finished cleanly. */
+    public String lastLoadError() {
+        return lastLoadError;
     }
 
     /* ------------------------------------------------------------------ */
@@ -306,6 +334,7 @@ public final class FilterEngine {
         try {
             long started = System.currentTimeMillis();
             Snapshot built = parseAll(cachedOrBundled());
+            lastLoadError = null;
             snapshot = built;
             long elapsed = System.currentTimeMillis() - started;
             Log.i(TAG, "Filter engine: " + built.networkCount + " network rules, "
@@ -336,6 +365,7 @@ public final class FilterEngine {
             Log.i(TAG, "Filter lists updated: " + fresh.networkCount + " network rules in "
                 + (System.currentTimeMillis() - updateStarted) + " ms");
         } catch (Exception error) {
+            lastLoadError = error.getClass().getSimpleName() + ": " + error.getMessage();
             Log.w(TAG, "Filter list load failed", error);
         } finally {
             loading.set(false);

@@ -758,6 +758,43 @@ public class EmbeddedWebViewPlugin extends Plugin {
         });
     }
 
+    /**
+     * Read-only report for the in-app diagnostics: current counters plus three
+     * fixed decisions. Nothing here rebuilds the engine or blocks a request.
+     */
+    @PluginMethod
+    public void adBlockStatus(PluginCall call) {
+        getBridge().execute(() -> {
+            FilterEngine engine = filterEngine;
+            AdBlockManager manager = adBlockManager;
+            JSObject data = new JSObject();
+            data.put("adBlockEnabled", adBlockEnabled);
+            data.put("trackingProtection", trackingProtectionEnabled);
+            data.put("hostsBlocked", manager == null ? -1 : manager.size());
+            data.put("engineReady", engine != null && engine.isReady());
+            data.put("networkRules", engine == null ? 0 : engine.networkRuleCount());
+            data.put("cosmeticRules", engine == null ? 0 : engine.cosmeticRuleCount());
+            data.put("exceptionRules", engine == null ? 0 : engine.exceptionRuleCount());
+            data.put("genericRules", engine == null ? 0 : engine.genericRuleCount());
+            String loadError = engine == null ? "engine not constructed" : engine.lastLoadError();
+            data.put("loadError", loadError == null ? JSONObject.NULL : loadError);
+            if (engine != null && engine.isReady()) {
+                JSObject probe = new JSObject();
+                probe.put("googlesyndication", engine.networkDecision(
+                    "https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js",
+                    "pagead2.googlesyndication.com", "example.com", false));
+                probe.put("googleAnalytics", engine.networkDecision(
+                    "https://ssl.google-analytics.com/ga.js",
+                    "ssl.google-analytics.com", "example.com", false));
+                probe.put("pixelFacebook", engine.networkDecision(
+                    "https://pixel.facebook.com/pixel",
+                    "pixel.facebook.com", "example.com", false));
+                data.put("probe", probe);
+            }
+            call.resolve(data);
+        });
+    }
+
     private void makeBridgeTransparent() {
         try {
             WebView bridgeView = getBridge().getWebView();

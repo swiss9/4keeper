@@ -132,7 +132,7 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override
-    protected void onResume() {
+    public void onResume() {
         super.onResume();
         /* DNS and pooled connections kept from before the app was backgrounded
          * answer from the network the phone had then, which is what shows up as

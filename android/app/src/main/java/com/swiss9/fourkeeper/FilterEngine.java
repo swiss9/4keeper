@@ -51,6 +51,8 @@ public final class FilterEngine {
     /** Shipped in the APK, so the first launch filters without any download. */
     private static final String[] LIST_ASSETS = {"easylist.txt", "easyprivacy.txt"};
     private static final String[] LIST_CACHE = {"filter_easylist.txt", "filter_easyprivacy.txt"};
+    /** Site-scoped extras that ship with the APK and are never downloaded. */
+    private static final String EXTRA_LIST = "4k-cosmetics.txt";
     /** A download smaller than this is an error page, not a list. */
     private static final long[] LIST_MIN_BYTES = {800_000L, 400_000L};
     /** A parse that yields fewer rules than this is treated as a broken list. */
@@ -295,11 +297,11 @@ public final class FilterEngine {
             else exceptions.addAll(found);
         }
         StringBuilder css = new StringBuilder(1 << 15);
+        int inRule = 0;
         for (String selector : snap.genericCosmetic) {
             if (snap.genericExceptions.contains(selector)) continue;
             if (exceptions != null && exceptions.contains(selector)) continue;
-            if (css.length() > 0) css.append(',');
-            css.append(selector);
+            inRule = appendSelector(css, selector, inRule);
         }
         for (String level : chain) {
             List<String> selectors = snap.domainCosmetic.get(level);
@@ -308,15 +310,32 @@ public final class FilterEngine {
                 String selector = selectors.get(i);
                 if (snap.genericExceptions.contains(selector)) continue;
                 if (exceptions != null && exceptions.contains(selector)) continue;
-                if (css.length() > 0) css.append(',');
-                css.append(selector);
+                inRule = appendSelector(css, selector, inRule);
             }
         }
-        String result = css.length() == 0 ? "" : css.append("{display:none!important}").toString();
+        if (inRule > 0) css.append("{display:none!important}");
+        String result = css.toString();
         synchronized (cosmeticCache) {
             cosmeticCache.put(host, result);
         }
         return result;
+    }
+
+    /* Blink silently refuses to APPLY a style rule whose selector list is longer
+     * than 8191 (the rule still shows up in cssRules, so nothing looks broken).
+     * One rule for all ~13.7k EasyList selectors meant element hiding did nothing
+     * on every large site. The chunks stay well under that limit. */
+    private static final int SELECTORS_PER_RULE = 4000;
+
+    /** Appends one selector, closing the current rule before it gets too long. */
+    private static int appendSelector(StringBuilder css, String selector, int inRule) {
+        if (inRule == SELECTORS_PER_RULE) {
+            css.append("{display:none!important}");
+            inRule = 0;
+        }
+        if (inRule > 0) css.append(',');
+        css.append(selector);
+        return inRule + 1;
     }
 
     /** "a.b.example.com" -> [a.b.example.com, b.example.com, example.com, com] */
@@ -392,9 +411,14 @@ public final class FilterEngine {
     }
 
     private List<InputStream> cachedOrBundled() {
-        ArrayList<InputStream> sources = new ArrayList<>(2);
+        ArrayList<InputStream> sources = new ArrayList<>(3);
         for (int i = 0; i < LIST_ASSETS.length; i++) {
             sources.add(openSource(i));
+        }
+        try {
+            sources.add(context.getAssets().open(EXTRA_LIST));
+        } catch (IOException error) {
+            Log.w(TAG, "Bundled extras missing: " + EXTRA_LIST);
         }
         return sources;
     }

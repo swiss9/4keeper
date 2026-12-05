@@ -1,0 +1,21 @@
+! 4keeper extras: first-party house ads and cam promos that EasyList leaves
+! visible. Selectors are taken from uBlock Origin's filters-2024.txt, where the
+! xhamster entries sit behind the wildcard domain "xhamster.*"; they are
+! spelled out per domain here so the plain domain index picks them up.
+! Verified against live markup: the pinned promo really is
+! div[data-role="promo-messages-wrapper"] > aside.promoMessagePinned, which
+! EasyList's ".promo-message" never matches (CSS class tokens are exact).
+xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##div[data-role="promo-messages-wrapper"]
+xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##div[class*="sp-b"]
+xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##[class*="sp-l"]
+xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##[class*="containerBottomSpot"]
+xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##div[class$="-pauseSpotContainer"]
+xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##div[class$="-ts-init"]
+xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##div[class*="cam-wgt"]
+xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##div[class*="widget-section"]
+xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##div[class*="premium-n-overlay"]
+xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##div[class*="clipstore-bottom"]
+xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##div[class^="yld-"]
+xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##.xp-banner-pause
+xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##.xp-banner-bottom + button
+xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##.video-thumb[class*="__look-like-item"]

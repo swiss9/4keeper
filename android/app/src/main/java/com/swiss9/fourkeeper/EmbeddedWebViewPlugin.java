@@ -564,6 +564,11 @@ public class EmbeddedWebViewPlugin extends Plugin {
     private AdBlockManager adBlockManager;
     /* EasyList/EasyPrivacy rules and cosmetics; parsed once in load(). */
     private volatile FilterEngine filterEngine;
+    /* Diagnostics only: counters live on the WebView IO thread and are read by
+     * adBlockStatus, so they prove whether requests reach interception at all. */
+    private volatile long interceptCalls;
+    private volatile long engineBlockCalls;
+    private volatile String lastBlockedUrl = "";
     private volatile boolean doNotTrack = true;
     /* DoH only covers the requests OkHttp proxies; whatever stays native keeps
      * the WebView's own system resolver. */
@@ -781,6 +786,9 @@ public class EmbeddedWebViewPlugin extends Plugin {
             data.put("cosmeticRules", engine == null ? 0 : engine.cosmeticRuleCount());
             data.put("exceptionRules", engine == null ? 0 : engine.exceptionRuleCount());
             data.put("genericRules", engine == null ? 0 : engine.genericRuleCount());
+            data.put("interceptCalls", interceptCalls);
+            data.put("engineBlockCalls", engineBlockCalls);
+            data.put("lastBlockedUrl", lastBlockedUrl);
             String loadError = engine == null ? "engine not constructed" : engine.lastLoadError();
             data.put("loadError", loadError == null ? JSONObject.NULL : loadError);
             if (engine != null && engine.isReady()) {
@@ -1713,6 +1721,13 @@ public class EmbeddedWebViewPlugin extends Plugin {
         return response;
     }
 
+    /* Ad-block blocks only: tracking protection keeps its own path. */
+    private WebResourceResponse countedBlock(String url) {
+        engineBlockCalls++;
+        lastBlockedUrl = url.length() > 200 ? url.substring(0, 200) : url;
+        return blockedResponse();
+    }
+
     /* Link taps never pass through loadPage(), so DNT and DoH are applied to
      * the WebView's own requests here, on its IO thread. Anything OkHttp cannot
      * reproduce exactly (POST bodies, byte ranges, downloads, media streams) is
@@ -2006,6 +2021,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             final Uri uri = request.getUrl();
             if (uri == null) return null;
             final String url = uri.toString();
+            interceptCalls++;
 
             /* Hardcoded networks were only a probe while the list lookup was
              * unreachable from here; the real host set is checked below. */
@@ -2020,7 +2036,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 boolean mainFrameRequest = request.isForMainFrame();
                 FilterEngine engine = filterEngine;
                 if (engine == null) {
-                    if (!mainFrameRequest && isBlockedRequest(host, url)) return blockedResponse();
+                    if (!mainFrameRequest && isBlockedRequest(host, url)) return countedBlock(url);
                 } else {
                     /* Network rules never block a main-frame navigation: EasyList
                      * matches tracking-redirect URLs like google.com/goto?url=...,
@@ -2034,9 +2050,9 @@ public class EmbeddedWebViewPlugin extends Plugin {
                          * the path patterns are the last layer. */
                         String documentHost = pageHost(tabId);
                         int decision = engine.networkDecision(url, host, documentHost, isAdHost(host));
-                        if (decision == FilterEngine.DECISION_BLOCK) return blockedResponse();
+                        if (decision == FilterEngine.DECISION_BLOCK) return countedBlock(url);
                         if (decision == FilterEngine.DECISION_NONE && isBlockedPathUrl(url)) {
-                            return blockedResponse();
+                            return countedBlock(url);
                         }
                     }
                 }

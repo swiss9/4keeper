@@ -6,6 +6,10 @@
 ! div[data-role="promo-messages-wrapper"] > aside.promoMessagePinned, which
 ! EasyList's ".promo-message" never matches (CSS class tokens are exact).
 xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##div[data-role="promo-messages-wrapper"]
+! Independent of the rotating hashes: the promo tiles all link through the
+! /ff/out exit redirect, and their class names always start with promoMessage.
+xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##div[class*="promoMessage"]
+xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##aside:has(a[href*="/ff/out"])
 xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##div[class*="sp-b"]
 xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##[class*="sp-l"]
 xhamster.com,xhamster.desi,xhamster2.com,xhamster3.com,xhamster42.desi##[class*="containerBottomSpot"]

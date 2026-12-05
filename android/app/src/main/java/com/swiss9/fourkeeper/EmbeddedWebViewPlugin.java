@@ -92,6 +92,7 @@ import org.json.JSONObject;
 import kotlin.Unit;
 import kotlin.jvm.functions.Function3;
 
+import okhttp3.Dns;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -110,7 +111,9 @@ import java.io.OutputStream;
 import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.URL;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -590,7 +593,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
      * the WebView's own system resolver. */
     private volatile boolean dohEnabled = false;
     /** Which DoH endpoint {@link #getDohClient()} asks; see {@link #dohUrl}. */
-    private volatile String dohProvider = "cloudflare";
+    private volatile String dohProvider = "adguard";
     /** Used when the provider is "custom"; anything but https:// is ignored. */
     private volatile String dohCustomUrl = "";
     private final OkHttpClient proxyClient = new OkHttpClient.Builder()
@@ -686,7 +689,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         adBlockEnabled = prefs.getBoolean("adBlockEnabled", true);
         doNotTrack = prefs.getBoolean("doNotTrack", true);
         dohEnabled = prefs.getBoolean("dohEnabled", false);
-        dohProvider = prefs.getString("dohProvider", "cloudflare");
+        dohProvider = prefs.getString("dohProvider", "adguard");
         dohCustomUrl = prefs.getString("dohCustomUrl", "");
         fingerprintBlockEnabled = prefs.getBoolean("fingerprintBlockEnabled", true);
         desktopMode = prefs.getBoolean("desktopMode", false);
@@ -1911,6 +1914,29 @@ public class EmbeddedWebViewPlugin extends Plugin {
         return "https://cloudflare-dns.com/dns-query";
     }
 
+    /* A DoH endpoint that the network cannot reach must not cost the user a page:
+     * every lookup that fails falls back to the system resolver instead of
+     * failing the request, which is what made the first loads after launch hang
+     * until the resolver was dropped. */
+    private static final class FallbackDns implements Dns {
+        private final Dns primary;
+
+        FallbackDns(Dns primary) {
+            this.primary = primary;
+        }
+
+        @Override
+        public List<InetAddress> lookup(String hostname) throws UnknownHostException {
+            try {
+                List<InetAddress> answer = primary.lookup(hostname);
+                if (answer != null && !answer.isEmpty()) return answer;
+            } catch (IOException ignored) {
+                /* Fall through to the system resolver. */
+            }
+            return Dns.SYSTEM.lookup(hostname);
+        }
+    }
+
     /* The selected provider's DoH endpoint resolves the names OkHttp connects to.
      * shortcut: IPv6 answers are dropped, because a network without a working
      * IPv6 route made OkHttp spend a connect timeout per address before falling
@@ -1925,7 +1951,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                     .resolvePrivateAddresses(true)
                     .includeIPv6(false)
                     .build();
-                client = proxyClient.newBuilder().dns(dns).build();
+                client = proxyClient.newBuilder().dns(new FallbackDns(dns)).build();
                 dohClient = client;
             } catch (Exception error) {
                 /* A rejected endpoint must not take the browser down with it:

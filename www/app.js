@@ -90,7 +90,7 @@ const DEFAULT_SETTINGS = {
   doNotTrack: true,
   /* Sends WebView traffic through OkHttp with the selected DoH resolver. */
   dnsOverHttps: false,
-  dohProvider: 'cloudflare',
+  dohProvider: 'adguard',
   dohCustomUrl: '',
   safeBrowsing: true,
   cookies: 'all',
@@ -1586,7 +1586,7 @@ function pushNativeSettings(reload) {
     isFingerprintBlockEnabled: !!settings.fingerprintBlock,
     doNotTrack: !!settings.doNotTrack,
     dnsOverHttps: !!settings.dnsOverHttps,
-    dohProvider: settings.dohProvider || 'cloudflare',
+    dohProvider: settings.dohProvider || 'adguard',
     dohCustomUrl: settings.dohCustomUrl || '',
     speedLimit: Number(settings.speedLimit) || 0,
     connectionsPerFile: Number(settings.connectionsPerFile) || 1,
@@ -4748,7 +4748,7 @@ function dohProviderLabel() {
     }
   }
   const found = DOH_PROVIDERS.find((item) => item.value === settings.dohProvider);
-  return found ? found.label : 'Cloudflare';
+  return found ? found.label : 'AdGuard';
 }
 
 function openCustomDohDialog() {
@@ -5343,7 +5343,7 @@ function handleSettingsAction(action) {
       ], settings.density, (value) => updateSetting({ density: value }, { rerender: true }));
       break;
     case 'dnsProvider':
-      openChoice('DNS provider', DOH_PROVIDERS, settings.dohProvider || 'cloudflare', (value) => {
+      openChoice('DNS provider', DOH_PROVIDERS, settings.dohProvider || 'adguard', (value) => {
         if (value === 'custom') {
           openCustomDohDialog();
           return;

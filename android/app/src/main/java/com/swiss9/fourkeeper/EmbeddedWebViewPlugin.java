@@ -66,6 +66,8 @@ import androidx.media3.transformer.ExportResult;
 import androidx.media3.transformer.ProgressHolder;
 import androidx.media3.transformer.Transformer;
 import androidx.webkit.ScriptHandler;
+import androidx.webkit.ServiceWorkerClientCompat;
+import androidx.webkit.ServiceWorkerControllerCompat;
 import androidx.webkit.WebSettingsCompat;
 import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
@@ -696,6 +698,10 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 Log.w(TAG, "Could not clear the WebView cache", error);
             }
         }
+        installServiceWorkerAdBlock();
+        /* Built before any tab exists: an unusable endpoint must be known and
+         * fallen back from at startup, not in the middle of a navigation. */
+        if (dohEnabled) getDohClient();
         downloadExecutor = Executors.newFixedThreadPool(4);
         probeExecutor = Executors.newSingleThreadExecutor();
         ytdlpExecutor = Executors.newSingleThreadExecutor();
@@ -1728,6 +1734,59 @@ public class EmbeddedWebViewPlugin extends Plugin {
         return blockedResponse();
     }
 
+    /* The one AdBlock decision, shared by the tab's WebViewClient and the service
+     * worker client: a worker's own fetches never reach the former. */
+    private boolean blocksRequest(String url, String host, boolean mainFrame, String documentHost) {
+        /* Network rules never block a main-frame navigation: EasyList matches
+         * tracking-redirect URLs like google.com/goto?url=..., which Google uses
+         * for normal search-result clicks, and a 403 on the main document kills
+         * the whole page. */
+        if (!adBlockEnabled || mainFrame) return false;
+        /* The hosts file is parsed on a background thread at startup, so the
+         * first page's requests used to race it and one ad-free moment was
+         * enough for the page to cache its adverts. This runs on the WebView IO
+         * thread, where waiting one parse is legal. */
+        AdBlockManager manager = adBlockManager;
+        if (manager != null && manager.size() == 0) manager.loadListsFromDisk();
+        FilterEngine engine = filterEngine;
+        if (engine == null) return isBlockedRequest(host, url);
+        /* Exceptions (@@) come first so they can unblock a host the hosts file
+         * lists, then the hosts file, then the rules; the path patterns are the
+         * last layer. */
+        int decision = engine.networkDecision(url, host, documentHost, isAdHost(host));
+        if (decision == FilterEngine.DECISION_BLOCK) return true;
+        return decision == FilterEngine.DECISION_NONE && isBlockedPathUrl(url);
+    }
+
+    /* Requests a page's service worker makes for its own fetch handlers never
+     * pass through the tab's WebViewClient, which is how ad networks on pages
+     * like xhamster kept serving creatives. The client is process-wide and has
+     * no tab, so the page host that $domain= rules need is unknown here. */
+    private void installServiceWorkerAdBlock() {
+        try {
+            if (!WebViewFeature.isFeatureSupported(
+                WebViewFeature.SERVICE_WORKER_SHOULD_INTERCEPT_REQUEST)) {
+                Log.w(TAG, "Service worker interception unsupported by this WebView");
+                return;
+            }
+            ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(
+                new ServiceWorkerClientCompat() {
+                    @Override
+                    public WebResourceResponse shouldInterceptRequest(WebResourceRequest request) {
+                        Uri uri = request == null ? null : request.getUrl();
+                        if (uri == null) return null;
+                        String url = uri.toString();
+                        String host = uri.getHost() == null
+                            ? "" : uri.getHost().toLowerCase(Locale.US);
+                        return blocksRequest(url, host, false, "")
+                            ? countedBlock(url) : null;
+                    }
+                });
+        } catch (Exception error) {
+            Log.w(TAG, "Service worker interception unavailable", error);
+        }
+    }
+
     /* Link taps never pass through loadPage(), so DNT and DoH are applied to
      * the WebView's own requests here, on its IO thread. Anything OkHttp cannot
      * reproduce exactly (POST bodies, byte ranges, downloads, media streams) is
@@ -1822,16 +1881,35 @@ public class EmbeddedWebViewPlugin extends Plugin {
     private OkHttpClient getDohClient() {
         OkHttpClient client = dohClient;
         if (client == null) {
-            DnsOverHttps dns = new DnsOverHttps.Builder()
-                .client(new OkHttpClient())
-                .url(HttpUrl.get(dohUrl(dohProvider, dohCustomUrl)))
-                .resolvePrivateAddresses(true)
-                .includeIPv6(false)
-                .build();
-            client = proxyClient.newBuilder().dns(dns).build();
-            dohClient = client;
+            try {
+                DnsOverHttps dns = new DnsOverHttps.Builder()
+                    .client(new OkHttpClient())
+                    .url(HttpUrl.get(dohUrl(dohProvider, dohCustomUrl)))
+                    .resolvePrivateAddresses(true)
+                    .includeIPv6(false)
+                    .build();
+                client = proxyClient.newBuilder().dns(dns).build();
+                dohClient = client;
+            } catch (Exception error) {
+                /* A rejected endpoint must not take the browser down with it:
+                 * the system resolver is the fallback, and the field stays null
+                 * so the next request tries DoH again. */
+                Log.w(TAG, "DoH unavailable, using system DNS", error);
+                return proxyClient;
+            }
         }
         return client;
+    }
+
+    /* Called from onResume: a pooled connection and a resolver answer kept from
+     * before the app was backgrounded belong to the network the phone had then,
+     * which is what surfaces as ERR_NAME_NOT_RESOLVED on the first page after
+     * reopening. Dropping both makes the next request start clean. */
+    static void flushDnsCache() {
+        EmbeddedWebViewPlugin plugin = instance;
+        if (plugin == null) return;
+        plugin.dohClient = null;
+        plugin.proxyClient.connectionPool().evictAll();
     }
 
     private void injectFingerprintScript(WebView view) {
@@ -2026,36 +2104,8 @@ public class EmbeddedWebViewPlugin extends Plugin {
             /* Hardcoded networks were only a probe while the list lookup was
              * unreachable from here; the real host set is checked below. */
             final String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.US);
-            if (adBlockEnabled) {
-                /* The hosts file is parsed on a background thread at startup, so
-                 * the first page's requests used to race it and one ad-free
-                 * moment was enough for the page to cache its adverts. This runs
-                 * on the WebView IO thread, where waiting one parse is legal. */
-                AdBlockManager manager = adBlockManager;
-                if (manager != null && manager.size() == 0) manager.loadListsFromDisk();
-                boolean mainFrameRequest = request.isForMainFrame();
-                FilterEngine engine = filterEngine;
-                if (engine == null) {
-                    if (!mainFrameRequest && isBlockedRequest(host, url)) return countedBlock(url);
-                } else {
-                    /* Network rules never block a main-frame navigation: EasyList
-                     * matches tracking-redirect URLs like google.com/goto?url=...,
-                     * which Google uses for normal search-result clicks, and a 403
-                     * on the main document kills the whole page. Blocking the main
-                     * frame is only legal for explicit $document rules, which the
-                     * bundled lists do not rely on. */
-                    if (!mainFrameRequest) {
-                        /* Exceptions (@@) come first so they can unblock a host the
-                         * hosts file lists, then the hosts file, then the rules;
-                         * the path patterns are the last layer. */
-                        String documentHost = pageHost(tabId);
-                        int decision = engine.networkDecision(url, host, documentHost, isAdHost(host));
-                        if (decision == FilterEngine.DECISION_BLOCK) return countedBlock(url);
-                        if (decision == FilterEngine.DECISION_NONE && isBlockedPathUrl(url)) {
-                            return countedBlock(url);
-                        }
-                    }
-                }
+            if (blocksRequest(url, host, request.isForMainFrame(), pageHost(tabId))) {
+                return countedBlock(url);
             }
 
             final boolean trackers = trackingProtectionEnabled;

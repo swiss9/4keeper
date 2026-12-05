@@ -130,4 +130,13 @@ public class MainActivity extends BridgeActivity {
         }
         Log.d(TAG, "Download folder: " + downloadFolder(this).getAbsolutePath());
     }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        /* DNS and pooled connections kept from before the app was backgrounded
+         * answer from the network the phone had then, which is what shows up as
+         * ERR_NAME_NOT_RESOLVED on the first page after reopening. */
+        EmbeddedWebViewPlugin.flushDnsCache();
+    }
 }

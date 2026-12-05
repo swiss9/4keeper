@@ -99,6 +99,8 @@ public final class FilterEngine {
     private volatile Snapshot snapshot;
     /** Last load failure, shown by the in-app diagnostics readout. */
     private volatile String lastLoadError;
+    /** Runs on the load thread after every snapshot swap; see {@link #load}. */
+    private volatile Runnable onReady;
     private final Map<String, String> cosmeticCache =
         new LinkedHashMap<String, String>(8, 0.75f, true) {
             @Override
@@ -119,9 +121,13 @@ public final class FilterEngine {
     /**
      * Parses the lists on {@code executor} and schedules the weekly refresh.
      * Called once from the plugin's initialize(), never from the UI thread.
+     * {@code readyListener} runs on that same background thread after each
+     * snapshot swap, so the caller can drop caches filled while rules were
+     * still parsing.
      */
-    public void load(Executor executor) {
+    public void load(Executor executor, Runnable readyListener) {
         if (!loading.compareAndSet(false, true)) return;
+        onReady = readyListener;
         executor.execute(this::loadAndUpdate);
     }
 
@@ -330,12 +336,24 @@ public final class FilterEngine {
     /* Loading and updating                                                 */
     /* ------------------------------------------------------------------ */
 
+    /** A listener crash must never break list loading: log and carry on. */
+    private void fireReady() {
+        Runnable listener = onReady;
+        if (listener == null) return;
+        try {
+            listener.run();
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Filter engine ready listener failed", error);
+        }
+    }
+
     private void loadAndUpdate() {
         try {
             long started = System.currentTimeMillis();
             Snapshot built = parseAll(cachedOrBundled());
             lastLoadError = null;
             snapshot = built;
+            fireReady();
             long elapsed = System.currentTimeMillis() - started;
             Log.i(TAG, "Filter engine: " + built.networkCount + " network rules, "
                 + built.cosmeticCount + " cosmetic rules, " + built.exceptionCount
@@ -361,6 +379,7 @@ public final class FilterEngine {
                 return;
             }
             snapshot = fresh;
+            fireReady();
             prefs.edit().putLong(PREF_LAST_UPDATE, System.currentTimeMillis()).apply();
             Log.i(TAG, "Filter lists updated: " + fresh.networkCount + " network rules in "
                 + (System.currentTimeMillis() - updateStarted) + " ms");

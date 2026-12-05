@@ -702,7 +702,12 @@ public class EmbeddedWebViewPlugin extends Plugin {
         /* The filter lists are ~110k rules: they load next to the hosts file so
          * the first page's sub-resources already see a compiled engine. */
         filterEngine = FilterEngine.get(getContext());
-        filterEngine.load(downloadExecutor);
+        /* Pages opened while the ~110k rules are still parsing have their ad
+         * requests answered and disk-cached by the WebView; cached responses
+         * never reach shouldInterceptRequest, so the ads would replay with
+         * blocking bypassed until the cache evicted them. Drop every tab's
+         * cache the moment the engine becomes usable. */
+        filterEngine.load(downloadExecutor, this::clearAllTabCaches);
         /* Unpacking python and ffmpeg takes seconds on first launch, so it runs
          * once on the yt-dlp thread instead of delaying the bridge. */
         ytdlpExecutor.execute(() -> {
@@ -3158,6 +3163,15 @@ public class EmbeddedWebViewPlugin extends Plugin {
             WebStorage.getInstance().deleteAllData();
         } catch (Exception ignored) {
         }
+    }
+
+    /** Must run on the UI thread: drops the HTTP cache of every open tab. */
+    private void clearAllTabCaches() {
+        Activity owner = getActivity();
+        if (owner == null) return;
+        owner.runOnUiThread(() -> {
+            for (Tab tab : tabs.values()) tab.view.clearCache(true);
+        });
     }
 
     @PluginMethod

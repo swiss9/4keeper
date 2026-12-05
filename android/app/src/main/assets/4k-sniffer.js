@@ -110,13 +110,6 @@
     overlay.style.cssText = 'position:fixed;display:none;z-index:2147483645;pointer-events:none;'
       + 'font:600 15px system-ui,-apple-system,sans-serif';
 
-    /* The only touch surface in the app: exactly the video's own box. A touch
-     * anywhere else in the page never reaches our handlers, so the page scrolls
-     * and the site's own UI works as usual. */
-    var gestureLayer = d.createElement('div');
-    gestureLayer.style.cssText = 'position:absolute;inset:0;background:transparent;'
-      + 'pointer-events:auto;touch-action:pan-y';
-
     /* Quetta-style bar: one horizontal pill under the player's right edge, in
      * the app's own palette (#09090b surfaces, #fafafa glyphs, 22px corners).
      * The site's control bar, centre play button and progress line stay clear. */
@@ -190,7 +183,6 @@
     hud.appendChild(hudLabel);
     hud.appendChild(hudBar);
 
-    overlay.appendChild(gestureLayer);
     overlay.appendChild(hud);
     overlay.appendChild(pill);
 
@@ -329,6 +321,7 @@
       var video = biggestVideo();
       if (!watching(video)) {
         overlay.style.display = 'none';
+        bindGestures(false);
         syncFab();
         return;
       }
@@ -341,24 +334,24 @@
       overlay.style.width = Math.round(r.width) + 'px';
       overlay.style.height = Math.round(r.height) + 'px';
       pill.style.top = Math.max(8, Math.round(top)) + 'px';
-      /* A player that fills most of the screen owns its drags; a small sticky
-       * one leaves vertical scrolling to the page. */
-      gestureLayer.style.touchAction = h >= window.innerHeight * 0.55 ? 'none' : 'pan-y';
+      bindGestures(true);
       syncFab();
       paint();
     }
 
-    /* One floating entry point: the pill while watching, the media button
-     * everywhere else, never both. */
+    /* The media button exists only when there is something to download: pages
+     * without a sniffed stream keep the screen free, so it never sits over a
+     * thumbnail and eats the tap that should open it. */
     function syncFab() {
-      var has = items.length || d.querySelector('video') || isYtdlp(location.href);
-      fab.style.display = has && overlay.style.display !== 'block' ? 'flex' : 'none';
+      var has = items.length > 0 && overlay.style.display !== 'block';
+      fab.style.display = has ? 'flex' : 'none';
     }
 
     /* Leaving the page or the app takes the overlay and any half-finished drag
      * with it, so nothing keeps steering the phone from a hidden page. */
     function asleep() {
       gesture = null;
+      bindGestures(false);
       hud.style.opacity = '0';
       if (hudTimer) {
         clearTimeout(hudTimer);
@@ -377,11 +370,77 @@
     window.addEventListener('resize', placePlay);
     root.appendChild(overlay);
 
-    /* Gestures: left half is brightness, right half is volume, both from the
-     * level the device is at now. The travel is scaled to the player's height so
-     * a small player and a full-screen one feel the same. */
+    /* Gestures listen from the document capture phase and never intercept a
+     * tap: a touch on the player still reaches the site's own controls with a
+     * real, trusted event (a synthetic click is ignored by YouTube and friends,
+     * which is what made the first tap look dead). Only a vertical drag that
+     * starts on the playing video is claimed, and only after it moves. */
     var gesture = null;
     var hudTimer = null;
+    var gestureBound = false;
+
+    function onGestureStart(event) {
+      gesture = null;
+      if (overlay.style.display !== 'block') return;
+      var touch = event.touches && event.touches[0];
+      if (!touch) return;
+      var video = biggestVideo();
+      if (!video || video.paused || video.ended || d.visibilityState === 'hidden') return;
+      var box = video.getBoundingClientRect();
+      if (touch.clientX < box.left || touch.clientX > box.right
+        || touch.clientY < box.top || touch.clientY > box.bottom) return;
+      /* The pill is above the player: its buttons belong to us, not the drag. */
+      var control = pill.getBoundingClientRect();
+      if (touch.clientX >= control.left && touch.clientX <= control.right
+        && touch.clientY >= control.top && touch.clientY <= control.bottom) return;
+      var left = touch.clientX < box.left + box.width / 2;
+      gesture = {
+        x: touch.clientX,
+        y: touch.clientY,
+        left: left,
+        height: Math.max(200, box.height),
+        fired: false,
+        level: mediaLevel(left ? 'brightness' : 'volume')
+      };
+    }
+
+    function onGestureMove(event) {
+      if (!gesture) return;
+      var touch = event.touches && event.touches[0];
+      if (!touch) return;
+      var delta = touch.clientY - gesture.y;
+      if (!gesture.fired && Math.abs(delta) < 12) return;
+      gesture.fired = true;
+      /* The player owns this drag: the page must neither scroll nor see it. */
+      event.stopPropagation();
+      if (event.cancelable) event.preventDefault();
+      var level = gesture.level - delta / gesture.height;
+      level = Math.max(0, Math.min(1, level));
+      if (gesture.left) {
+        window.FourKeeperHost.setBrightness(level, tk);
+        showHud('Brightness', level);
+      } else {
+        window.FourKeeperHost.setVolume(level, tk);
+        showHud('Volume', level);
+      }
+    }
+
+    function onGestureEnd() {
+      gesture = null;
+    }
+
+    /* Bound only while the controls are on screen, so pages that never show a
+     * player keep their normal passive scrolling. */
+    function bindGestures(on) {
+      if (on === gestureBound) return;
+      gestureBound = on;
+      var method = on ? 'addEventListener' : 'removeEventListener';
+      d[method]('touchstart', onGestureStart, { capture: true, passive: true });
+      d[method]('touchmove', onGestureMove, { capture: true, passive: false });
+      d[method]('touchend', onGestureEnd, { capture: true, passive: true });
+      d[method]('touchcancel', onGestureEnd, { capture: true, passive: true });
+      if (!on) gesture = null;
+    }
 
     function mediaLevel(kind) {
       try {
@@ -402,80 +461,6 @@
         hudTimer = null;
       }, 900);
     }
-
-    /* Bound to the layer, never to the document: a touch that starts anywhere
-     * else on the page belongs to the site. */
-    gestureLayer.addEventListener('touchstart', function (event) {
-      var touch = event.touches && event.touches[0];
-      gesture = null;
-      if (!touch) return;
-      var box = gestureLayer.getBoundingClientRect();
-      var left = touch.clientX < box.left + box.width / 2;
-      var video = biggestVideo();
-      gesture = {
-        x: touch.clientX,
-        y: touch.clientY,
-        left: left,
-        height: Math.max(200, box.height),
-        fired: false,
-        /* Only a playing player on a visible page takes a level drag. Every
-         * other tap is forwarded to the site untouched. */
-        noDrag: !video || video.paused || video.ended || d.visibilityState === 'hidden',
-        level: 0
-      };
-      if (!gesture.noDrag) {
-        gesture.level = mediaLevel(left ? 'brightness' : 'volume');
-      }
-    }, { passive: true });
-
-    gestureLayer.addEventListener('touchmove', function (event) {
-      if (!gesture || gesture.noDrag) return;
-      var touch = event.touches && event.touches[0];
-      if (!touch) return;
-      var delta = touch.clientY - gesture.y;
-      if (!gesture.fired && Math.abs(delta) < 12) return;
-      gesture.fired = true;
-      /* The player owns this drag: the page must neither scroll nor see it. */
-      event.stopPropagation();
-      if (event.cancelable) event.preventDefault();
-      var level = gesture.level - delta / gesture.height;
-      level = Math.max(0, Math.min(1, level));
-      if (gesture.left) {
-        window.FourKeeperHost.setBrightness(level, tk);
-        showHud('Brightness', level);
-      } else {
-        window.FourKeeperHost.setVolume(level, tk);
-        showHud('Volume', level);
-      }
-    }, { passive: false });
-
-    /* A tap is not a gesture: hand it to whatever sits under the layer, so the
-     * site's own play button, scrubber and controls still respond. The overlay
-     * is hidden for the hit test only, because a shadow layer always reports
-     * its host as the point's element. */
-    function forwardTap(x, y) {
-      try {
-        overlay.style.visibility = 'hidden';
-        var target = d.elementFromPoint(x, y);
-        overlay.style.visibility = '';
-        if (!target || target === host) return;
-        target.dispatchEvent(new MouseEvent('click', {
-          bubbles: true, cancelable: true, clientX: x, clientY: y
-        }));
-      } catch (e) {
-        overlay.style.visibility = '';
-      }
-    }
-
-    gestureLayer.addEventListener('touchend', function () {
-      var ended = gesture;
-      gesture = null;
-      if (ended && !ended.fired) forwardTap(ended.x, ended.y);
-    }, { passive: true });
-
-    gestureLayer.addEventListener('touchcancel', function () {
-      gesture = null;
-    }, { passive: true });
 
     var items = [];
 
@@ -889,15 +874,43 @@
     /* YouTube, X and friends swap the document without a page load, so
      * onPageFinished never fires again. Keep the button attached and redraw the
      * page row when only the URL changed. */
+    /* A player that stalls at 0:00 (a blocked pre-roll whose player waits for
+     * an answer that never comes) gets one reload per URL: the second attempt
+     * usually goes straight to the video instead of the ad. The stored URL
+     * stops a reload loop when the site itself is broken. */
+    var stallSince = 0;
+    function recoverStall(video) {
+      if (!video || overlay.style.display !== 'block' || video.paused || video.ended
+        || video.currentTime > 0.5 || video.readyState >= 3 || navigator.onLine === false) {
+        stallSince = 0;
+        return;
+      }
+      if (!stallSince) {
+        stallSince = Date.now();
+        return;
+      }
+      if (Date.now() - stallSince < 15000) return;
+      stallSince = 0;
+      try {
+        if (sessionStorage.getItem('4k.stall') === location.href) return;
+        sessionStorage.setItem('4k.stall', location.href);
+      } catch (e) {
+        return;
+      }
+      location.reload();
+    }
+
     var lastHref = location.href;
     setInterval(function () {
       try {
         if (!host.isConnected && (d.body || d.documentElement)) {
           (d.body || d.documentElement).appendChild(host);
         }
+        var video = biggestVideo();
         placePlay();
         reportProgress();
-        reportSize(biggestVideo());
+        reportSize(video);
+        recoverStall(video);
         if (location.href !== lastHref) {
           lastHref = location.href;
           /* The new page has its own media. YouTube swaps pages without a load,
@@ -906,11 +919,6 @@
           items = [];
           render();
           setTimeout(render, 2000);
-        } else if (fab.style.display === 'none' && overlay.style.display !== 'block'
-          && d.querySelector('video')) {
-          /* A player that appears after the first render (SPA, lazy iframe)
-           * still gets the button. */
-          render();
         }
       } catch (e) {
       }

@@ -6620,7 +6620,15 @@ async function restoreSession() {
 
   for (const tab of saved) {
     try {
-      await callPlugin('createTab', { url: tab.url, activate: false });
+      /* Restored tabs keep their URL and title, but only the one the user
+       * opens is fetched: eight cold-start loads is what made the first
+       * seconds feel stuck. */
+      await callPlugin('createTab', {
+        url: tab.url,
+        title: tab.title || '',
+        activate: false,
+        lazy: true
+      });
     } catch (error) {
       /* skip broken entries */
     }

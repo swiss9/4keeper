@@ -453,6 +453,9 @@ public class EmbeddedWebViewPlugin extends Plugin {
          * still reach the last page that actually rendered. */
         final ArrayList<String> history = new ArrayList<>();
         boolean errorPage = false;
+        /* A restored session tab: its URL is known, but nothing is fetched
+         * until the user opens it, so a cold start is not eight page loads. */
+        String pendingUrl;
 
         Tab(int id, WebView view) {
             this.id = id;
@@ -739,9 +742,12 @@ public class EmbeddedWebViewPlugin extends Plugin {
          * blocking bypassed until the cache evicted them. Drop every tab's
          * cache the moment the engine becomes usable. */
         filterEngine.load(downloadExecutor, this::clearAllTabCaches);
-        /* Unpacking python and ffmpeg takes seconds on first launch, so it runs
-         * once on the yt-dlp thread instead of delaying the bridge. */
-        ytdlpExecutor.execute(() -> {
+        /* Unpacking python and ffmpeg is seconds of disk work and the update
+         * check is network: doing both while the first page loads is what made
+         * a fresh install stutter. They run after the first frames instead; a
+         * yt-dlp action before that still owns the thread and does its own
+         * init, so nothing is lost. */
+        new Handler(Looper.getMainLooper()).postDelayed(() -> ytdlpExecutor.execute(() -> {
             try {
                 ensureYtdlp();
                 /* Silent: no toast, no PluginCall, nothing on the UI thread. */
@@ -751,7 +757,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                  * feature until the next launch, and logcat is the only trace. */
                 Log.e(TAG, "yt-dlp init failed", error);
             }
-        });
+        }), 8000);
         downloadStateFile = new File(getContext().getFilesDir(), "paused_downloads.json");
         registerDownloadWatcher();
         registerCreateDocumentLauncher();
@@ -1082,6 +1088,12 @@ public class EmbeddedWebViewPlugin extends Plugin {
             tab.view.bringToFront();
         } else {
             bringOverlayToFront();
+        }
+        /* A restored tab only reaches the network when it is opened. */
+        if (tab.pendingUrl != null) {
+            String pending = tab.pendingUrl;
+            tab.pendingUrl = null;
+            loadPage(tab.view, pending);
         }
         /* The button is drawn per page, so a tab that was in the background
          * still has its own (empty or filled) sniffer state. */
@@ -2603,7 +2615,20 @@ public class EmbeddedWebViewPlugin extends Plugin {
             .replace("\"", "&quot;");
     }
 
+    /* The failed load keeps a way out and a second chance: Retry, Back to the
+     * page that worked, and an automatic retry the moment the connection is
+     * back. A dead end page is worse than the error itself. */
     private static String errorPage(String message, String url) {
+        String target;
+        try {
+            /* Quoted for a JS string, with the tag delimiters neutralised so a
+             * hostile URL cannot close the script block. */
+            target = JSONObject.quote(url == null ? "" : url)
+                .replace("<", "\\u003c")
+                .replace(">", "\\u003e");
+        } catch (Exception ignored) {
+            target = "''";
+        }
         return "<!DOCTYPE html><html><head>"
             + "<meta name='viewport' content='width=device-width,initial-scale=1'>"
             + "<style>"
@@ -2611,12 +2636,30 @@ public class EmbeddedWebViewPlugin extends Plugin {
             + "body{display:flex;flex-direction:column;align-items:center;justify-content:center;box-sizing:border-box;padding:32px;text-align:center;}"
             + "h1{margin:0 0 10px;font-size:18px;font-weight:600;color:#ffffff;}"
             + "p{margin:3px 0;font-size:13px;word-break:break-word;}"
-            + "a{display:inline-block;margin-top:18px;border:1px solid #3f3f46;padding:10px 16px;color:#fafafa;text-decoration:none;font-size:13px;}"
+            + ".hint{margin-top:14px;font-size:12px;color:#71717a;}"
+            + ".actions{display:flex;gap:10px;margin-top:20px;}"
+            + "a,button{display:inline-block;border-radius:12px;padding:11px 18px;font-size:14px;"
+            + "font-weight:600;text-decoration:none;cursor:pointer;color:#fafafa;"
+            + "background:transparent;border:1px solid #3f3f46;}"
+            + "a{background:#fafafa;color:#09090b;border-color:#fafafa;}"
             + "</style></head><body>"
             + "<h1>Can't open this page</h1>"
             + "<p>" + escapeHtml(message) + "</p>"
             + "<p>" + escapeHtml(url) + "</p>"
-            + "<a href=\"" + escapeHtml(url) + "\">Try again</a>"
+            + "<div class='actions'><a href=\"" + escapeHtml(url) + "\">Try again</a>"
+            + "<button type='button' onclick=\"try{history.back()}catch(e){}\">Go back</button></div>"
+            + "<p class='hint'>Retrying by itself when the connection returns.</p>"
+            + "<script>(function(){"
+            + "var target=" + target + ",done=false,tries=0;"
+            + "function go(){if(done)return;done=true;location.href=target;}"
+            + "window.addEventListener('online',function(){setTimeout(go,800);});"
+            + "var timer=setInterval(function(){"
+            + "if(done||++tries>8){clearInterval(timer);return;}"
+            + "try{fetch(target,{method:'HEAD',mode:'no-cors',cache:'no-store'}).then(go,function(){});}catch(e){}"
+            + "},4000);"
+            + "document.addEventListener('visibilitychange',function(){"
+            + "if(document.visibilityState==='hidden')done=true;});"
+            + "})();</script>"
             + "</body></html>";
     }
 
@@ -2658,9 +2701,16 @@ public class EmbeddedWebViewPlugin extends Plugin {
     public void createTab(PluginCall call) {
         String url = call.getString("url", "");
         boolean activate = call.getData().optBoolean("activate", true);
+        boolean lazy = call.getData().optBoolean("lazy", false);
+        String title = call.getString("title", "");
 
         runOnUi(call, () -> {
-            Tab tab = createTabInternal(url == null ? "" : url.trim());
+            Tab tab = createTabInternal(lazy ? "" : (url == null ? "" : url.trim()));
+            if (lazy && url != null && !url.trim().isEmpty()) {
+                tab.url = url.trim();
+                tab.title = title == null ? "" : title;
+                tab.pendingUrl = tab.url;
+            }
             if (activate || activeTabId == -1) {
                 activateTab(tab);
             }
@@ -2780,6 +2830,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 tab = createTabInternal(url);
                 activateTab(tab);
             } else {
+                tab.pendingUrl = null;
                 tab.url = url;
                 loadPage(tab.view, url);
             }

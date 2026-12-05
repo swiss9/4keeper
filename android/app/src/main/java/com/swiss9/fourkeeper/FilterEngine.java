@@ -644,13 +644,18 @@ public final class FilterEngine {
         final boolean exception;
         final boolean plain;
         final int typeMask;
+        /** Request kinds this rule explicitly excludes ($~script and friends). */
+        final int notTypeMask;
+        /** Pattern is nothing but wildcards, so its type is all it says. */
+        final boolean wildcardOnly;
         final int party;
         final String[] domains;
         final String[] notDomains;
 
         private Rule(char[] pattern, boolean exception, String keyword, boolean indexed,
                      boolean domainAnchor, boolean startAnchor, boolean endAnchor, boolean plain,
-                     int typeMask, int party, String[] domains, String[] notDomains) {
+                     int typeMask, int notTypeMask, boolean wildcardOnly, int party,
+                     String[] domains, String[] notDomains) {
             this.pattern = pattern;
             this.exception = exception;
             this.keyword = keyword;
@@ -660,6 +665,8 @@ public final class FilterEngine {
             this.endAnchor = endAnchor;
             this.plain = plain;
             this.typeMask = typeMask;
+            this.notTypeMask = notTypeMask;
+            this.wildcardOnly = wildcardOnly;
             this.party = party;
             this.domains = domains;
             this.notDomains = notDomains;
@@ -736,6 +743,7 @@ public final class FilterEngine {
 
             char[] pattern = new char[patternTo - patternFrom];
             boolean plain = true;
+            boolean wildcardOnly = true;
             for (int i = patternFrom; i < patternTo; i++) {
                 char c = line.charAt(i);
                 if (c == '*') {
@@ -746,14 +754,15 @@ public final class FilterEngine {
                     pattern[i - patternFrom] = SEP;
                 } else {
                     if (c >= 'A' && c <= 'Z') c += 32;
+                    if (isAlnum(c)) wildcardOnly = false;
                     pattern[i - patternFrom] = isSeparator(c) ? SEP : c;
                 }
             }
             if (optionsAt >= 0) scratch.read(line, optionsAt + 1, to);
             else scratch.reset();
             return new Rule(pattern, exception, keyword, indexed, domainAnchor, startAnchor,
-                endAnchor, plain, scratch.typeMask, scratch.party, scratch.domains,
-                scratch.notDomains);
+                endAnchor, plain, scratch.typeMask, scratch.notTypeMask, wildcardOnly,
+                scratch.party, scratch.domains, scratch.notDomains);
         }
 
         private static boolean isLowerCase(String text) {
@@ -766,10 +775,21 @@ public final class FilterEngine {
 
         boolean matches(char[] url, int type, int hostStart, int hostEnd,
                         String host, String documentHost) {
-            /* A typed rule only matches a request whose type is known and
-             * allowed. An unknown type is not a wildcard: `*$ping,third-party`
-             * must never block a videoplayback URL that has no extension. */
-            if (typeMask != 0 && (typeMask & type) == 0) return false;
+            /* The request kind is usually unknown: the WebView reports no type
+             * and most URLs carry no extension. A typed rule still applies to
+             * such a request, except when its pattern is only wildcards —
+             * `*$ping,third-party` would otherwise block every extension-less
+             * third-party request, videoplayback and API calls included. */
+            if (typeMask != 0) {
+                if (type != 0) {
+                    if ((typeMask & type) == 0) return false;
+                } else if (wildcardOnly) {
+                    return false;
+                }
+            }
+            /* $~media and friends: an unknown kind cannot prove the request is
+             * what the rule excludes, so the rule applies. */
+            if (notTypeMask != 0 && type != 0 && (notTypeMask & type) != 0) return false;
             if (party != PARTY_ANY) {
                 boolean thirdParty = isThirdParty(host, documentHost);
                 if (party == PARTY_THIRD && !thirdParty) return false;
@@ -808,15 +828,23 @@ public final class FilterEngine {
         /** The {@code $} options of one rule, read without splitting the line. */
         private static final class Options {
             int typeMask;
+            int notTypeMask;
             int party = PARTY_ANY;
             String[] domains;
             String[] notDomains;
 
             void reset() {
                 typeMask = 0;
+                notTypeMask = 0;
                 party = PARTY_ANY;
                 domains = null;
                 notDomains = null;
+            }
+
+            /** $script adds a kind, $~script excludes it. */
+            void type(int bit, boolean negated) {
+                if (negated) notTypeMask |= bit;
+                else typeMask |= bit;
             }
 
             void read(String line, int from, int to) {
@@ -847,22 +875,22 @@ public final class FilterEngine {
                 } else if (is(line, from, nameEnd, "domain")) {
                     domains(line, equals + 1, to);
                 } else if (is(line, from, nameEnd, "script")) {
-                    typeMask |= T_SCRIPT;
+                    type(T_SCRIPT, negated);
                 } else if (is(line, from, nameEnd, "image")) {
-                    typeMask |= T_IMAGE;
+                    type(T_IMAGE, negated);
                 } else if (is(line, from, nameEnd, "stylesheet")) {
-                    typeMask |= T_STYLESHEET;
+                    type(T_STYLESHEET, negated);
                 } else if (is(line, from, nameEnd, "xmlhttprequest")) {
-                    typeMask |= T_XHR;
+                    type(T_XHR, negated);
                 } else if (is(line, from, nameEnd, "subdocument")) {
-                    typeMask |= T_SUBDOCUMENT;
+                    type(T_SUBDOCUMENT, negated);
                 } else if (is(line, from, nameEnd, "media")) {
-                    typeMask |= T_MEDIA;
+                    type(T_MEDIA, negated);
                 } else if (is(line, from, nameEnd, "font")) {
-                    typeMask |= T_FONT;
+                    type(T_FONT, negated);
                 } else if (is(line, from, nameEnd, "object") || is(line, from, nameEnd, "other")
                     || is(line, from, nameEnd, "ping")) {
-                    typeMask |= T_OTHER;
+                    type(T_OTHER, negated);
                 }
                 /* $popup, $websocket, $generichide, $csp and newer: accepted,
                  * and the rule keeps matching. A URL alone cannot tell those

@@ -287,6 +287,15 @@ public class EmbeddedWebViewPlugin extends Plugin {
         return overlayScript;
     }
 
+    /* Removes YouTube's ad placements from the player response. Only URL
+     * blocking cannot do that, and blocking the ad media stalls the player. */
+    private String youtubeAdsScript = null;
+
+    private String youtubeAdsJs() {
+        if (youtubeAdsScript == null) youtubeAdsScript = assetScript("4k-youtube.js");
+        return youtubeAdsScript;
+    }
+
     private static final String[] TRACKER_HOSTS = new String[] {
         "doubleclick.net",
         "googlesyndication.com",
@@ -356,6 +365,9 @@ public class EmbeddedWebViewPlugin extends Plugin {
         "/adslot",
         "/adunit",
         "/pagead/",
+        "/api/stats/ads",
+        "/get_midroll_",
+        "/ptracking",
         "/popunder",
         "/pop-up",
         "/interstitial",
@@ -443,6 +455,8 @@ public class EmbeddedWebViewPlugin extends Plugin {
         String url = "";
         String title = "";
         ScriptHandler privacyHandler;
+        /* YouTube's ad-placement scrubber, active only while AdBlock is on. */
+        ScriptHandler youtubeHandler;
         /* Main-frame URLs in navigation order. WebView drops its own entry when
          * an error page replaces a failed load, so Back needs this stack to
          * still reach the last page that actually rendered. */
@@ -1486,6 +1500,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         Tab tab = new Tab(id, view);
         tabs.put(id, tab);
         syncFingerprintScript(tab);
+        syncYoutubeScript(tab);
 
         FrameLayout root = rootView();
         if (root != null) {
@@ -1524,6 +1539,10 @@ public class EmbeddedWebViewPlugin extends Plugin {
             if (tab.privacyHandler != null) {
                 tab.privacyHandler.remove();
                 tab.privacyHandler = null;
+            }
+            if (tab.youtubeHandler != null) {
+                tab.youtubeHandler.remove();
+                tab.youtubeHandler = null;
             }
         } catch (Exception ignored) {
         }
@@ -1926,6 +1945,30 @@ public class EmbeddedWebViewPlugin extends Plugin {
                     FINGERPRINT_JS,
                     Collections.singleton("*")
                 );
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /* Runs before YouTube's own player code, so the ad placements are gone from
+     * the response it reads. Registered per tab and scoped to youtube.com. */
+    private void syncYoutubeScript(Tab tab) {
+        if (tab == null) return;
+        try {
+            if (tab.youtubeHandler != null) {
+                tab.youtubeHandler.remove();
+                tab.youtubeHandler = null;
+            }
+        } catch (Exception ignored) {
+        }
+        if (!adBlockEnabled || !javaScriptEnabled) return;
+        try {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                Set<String> origins = new LinkedHashSet<>();
+                origins.add("https://*.youtube.com");
+                origins.add("https://youtube.com");
+                tab.youtubeHandler = WebViewCompat.addDocumentStartJavaScript(
+                    tab.view, youtubeAdsJs(), origins);
             }
         } catch (Exception ignored) {
         }
@@ -3059,6 +3102,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             for (Tab tab : tabs.values()) {
                 applySettingsTo(tab.view);
                 syncFingerprintScript(tab);
+                syncYoutubeScript(tab);
             }
         });
         call.resolve();

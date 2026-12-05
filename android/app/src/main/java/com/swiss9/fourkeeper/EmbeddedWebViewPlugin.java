@@ -174,6 +174,15 @@ public class EmbeddedWebViewPlugin extends Plugin {
             + "(document.head||document.documentElement).appendChild(s);"
             + "}catch(e){}})();";
 
+    /* A service worker can answer an ad request straight out of the Cache API,
+     * which never reaches any interceptor. Wiping the origin's caches sends the
+     * next request to the network, where AdBlock sees it; the ad then cannot be
+     * re-cached, because it comes back as a 403. */
+    private static final String SW_CACHE_CLEAR_JS =
+        "(function(){try{if(!window.caches)return;"
+            + "caches.keys().then(function(keys){keys.forEach(function(name){"
+            + "caches.delete(name);});});}catch(e){}})();";
+
     /* Anti-fingerprinting. Runs before page scripts when document-start
      * injection is available, so the getters are in place for the first read.
      * Every override is guarded, so re-injection on later navigations is
@@ -360,6 +369,11 @@ public class EmbeddedWebViewPlugin extends Plugin {
         "/bidder",
         "/vast",
         "/vpaid",
+        "/vmap",
+        "preroll",
+        "midroll",
+        "postroll",
+        "[?&]ssai",
         "/companion",
         "/tracking/(pixel|collect|beacon|impression)",
         "/pixel\\.gif",
@@ -640,6 +654,9 @@ public class EmbeddedWebViewPlugin extends Plugin {
      * an evicted URL would be reported again the next time the page requested
      * it; on a media-heavy page that cycled detections and JS repaints forever. */
     private final Map<Integer, LinkedHashSet<String>> reportedMedia = new HashMap<>();
+
+    /* Origins whose Cache API was wiped this run; see clearServiceWorkerCache. */
+    private final Set<String> clearedCacheOrigins = new LinkedHashSet<>();
 
     private static class PendingDownload {
         final String url;
@@ -1676,6 +1693,14 @@ public class EmbeddedWebViewPlugin extends Plugin {
         return url.substring(start, end).toLowerCase(Locale.US);
     }
 
+    /* Once per origin per app run: the point is to break the cached-ad loop, not
+     * to re-download every asset on each navigation. */
+    private void clearServiceWorkerCache(WebView view, String url) {
+        String host = hostOf(url);
+        if (host.isEmpty() || !clearedCacheOrigins.add(host)) return;
+        view.evaluateJavascript(SW_CACHE_CLEAR_JS, null);
+    }
+
     /** Adds the EasyList element-hiding CSS for the page's host. */
     private void injectCosmeticFiltering(WebView view, String url) {
         FilterEngine engine = filterEngine;
@@ -2055,6 +2080,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             if (adBlockEnabled) {
                 view.evaluateJavascript(AD_HIDE_CSS_JS, null);
                 injectCosmeticFiltering(view, url);
+                clearServiceWorkerCache(view, url);
                 view.evaluateJavascript(overlayJs(), null);
             }
             if (javaScriptEnabled) {

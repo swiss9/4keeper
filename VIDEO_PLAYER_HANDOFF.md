@@ -8,7 +8,7 @@ separate AI sessions. Verify every claim here against the repository before rely
 | Part | 2 of 3 — implementation of layers A, B and C (page mode) |
 | Session date | 2026-12-06 |
 | Branch | `video-player-overhaul` → merged to `main` at the end of this session |
-| Commits this session | `c9b9cc9` (A + B + C implementation), plus the follow-up commit holding the session-agent fixes and this file (recorded in §13) |
+| Commits this session | `c9b9cc9` (layers A + B + C), `2bac4d0` (session-agent fixes), then this handoff commit — fast-forwarded into `main` |
 | Source changes this session | 5 files added, 3 modified, 0 removed (see §7) |
 | Build run this session | **GitHub Actions `Build Android APK`, run `47671250420` on `c9b9cc9`: SUCCESS** (`./gradlew assembleDebug`, 2m40s). Local Gradle cannot run on this phone — see §10 |
 | Tests performed | 4: javac type-check of the new native classes, 26-check headless browser test of the page agent, 7-check sniffer smoke test, CI APK build. All green — see §11 |
@@ -291,9 +291,11 @@ player for direct streams/downloads).
 
 ## 10. Build status
 
-- **CI: green.** `.github/workflows/build.yml` → `./gradlew assembleDebug`, run
-  [47671250420](https://github.com/swiss9/4keeper/actions/runs/47671250420) on `c9b9cc9`
-  (`video-player-overhaul`): success, 2m40s, APK artifact `app-debug`.
+- **CI: green, twice.** `.github/workflows/build.yml` → `./gradlew assembleDebug`:
+  run [47671250420](https://github.com/swiss9/4keeper/actions/runs/47671250420) on `c9b9cc9`
+  (success, 2m40s) and run
+  [47672735910](https://github.com/swiss9/4keeper/actions/runs/47672735910) on `2bac4d0`
+  (success, 2m20s). Both produced the `app-debug` APK artifact.
 - **Local Gradle is not usable on this phone** and was not used to claim a result:
   - `./gradlew` download of `gradle-8.14.3-all.zip` times out after the wrapper's 10 s
     `networkTimeout`, and the wrapper's default `GRADLE_USER_HOME` resolved to a non-existent
@@ -385,7 +387,7 @@ notification, real YouTube/HTML5 playback). No instrumentation tests exist for t
 - **Delivered:** layers A, B and C (`MODE_PAGE`) implemented and wired; old page overlay, page
   gestures and the four ad-hoc bridges deleted; sniffer trimmed to downloads + ad leftovers +
   stall watchdog; PiP/notification re-pointed at the shared session.
-- **Verified:** CI `assembleDebug` green (run 47671250420); new native classes compile against
+- **Verified:** CI `assembleDebug` green on both commits (runs 47671250420, 47672735910); new native classes compile against
   API 36; page agent 26/26; sniffer 7/7; no page-side touch listeners anywhere.
 - **Unverified:** everything that needs a running phone (gestures, lock, orientation, insets, Back,
   PiP, notification, real sites).

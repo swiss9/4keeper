@@ -263,6 +263,15 @@ public class EmbeddedWebViewPlugin extends Plugin {
         return snifferScript.replace("__4K_TOKEN__", secretToken);
     }
 
+    /* Layer A: the page agent that feeds VideoSession and takes its commands.
+     * Injected on every page, whether or not the download UI is enabled. */
+    private String sessionScript = null;
+
+    private String sessionJs() {
+        if (sessionScript == null) sessionScript = assetScript("4k-session.js");
+        return sessionScript.replace("__4K_TOKEN__", secretToken);
+    }
+
     private String assetScript(String name) {
         try (InputStream in = getContext().getAssets().open(name)) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -491,9 +500,6 @@ public class EmbeddedWebViewPlugin extends Plugin {
         public boolean onTouch(View target, MotionEvent event) {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
-                    /* Cleared here too: a page that never reported the end of its
-                     * gesture must not disable pull-to-refresh for good. */
-                    pageGestureActive = false;
                     startX = event.getX();
                     startY = event.getY();
                     pullDistance = 0f;
@@ -501,10 +507,6 @@ public class EmbeddedWebViewPlugin extends Plugin {
                     armed = tracking && !view.canScrollVertically(-1) && view.getScrollY() <= 0;
                     return false;
                 case MotionEvent.ACTION_MOVE:
-                    if (pageGestureActive) {
-                        reset();
-                        return false;
-                    }
                     if (!tracking || !armed) return false;
                     if (event.getPointerCount() > 1) {
                         reset();
@@ -519,10 +521,6 @@ public class EmbeddedWebViewPlugin extends Plugin {
                     pullDistance = Math.max(pullDistance, dy);
                     return false;
                 case MotionEvent.ACTION_UP:
-                    if (pageGestureActive) {
-                        reset();
-                        return false;
-                    }
                     boolean reload = tracking && armed
                         && pullDistance > dp(THRESHOLD_DP)
                         && !view.canScrollVertically(-1);
@@ -559,6 +557,13 @@ public class EmbeddedWebViewPlugin extends Plugin {
     static void webMediaCommand(String command) {
         EmbeddedWebViewPlugin plugin = instance;
         if (plugin == null) return;
+        /* Layer A owns the page player now: the notification, the lock screen and
+         * the toolbar all talk to the same place. */
+        VideoSession session = VideoSession.of(plugin.activeTabId);
+        if (session != null) {
+            session.command("toggle".equals(command) ? "toggle" : command);
+            return;
+        }
         Activity activity = plugin.getActivity();
         Tab tab = plugin.tabs.get(plugin.activeTabId);
         if (activity == null || tab == null) return;
@@ -569,6 +574,12 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 ? "(function(){var v=document.querySelector('video');if(v)v.play();})()"
                 : "(function(){var v=document.querySelector('video');if(v)v.pause();})()";
         activity.runOnUiThread(() -> tab.view.evaluateJavascript(js, null));
+    }
+
+    /** The tab whose page is on screen, or -1 before the browser is ready. */
+    static int activeTabIdOf() {
+        EmbeddedWebViewPlugin plugin = instance;
+        return plugin == null ? -1 : plugin.activeTabId;
     }
 
     /** PiP shows the page, never the dashboard: the tab WebView is all the small
@@ -611,9 +622,6 @@ public class EmbeddedWebViewPlugin extends Plugin {
     private volatile String lastBlockedUrl = "";
     private volatile boolean doNotTrack = true;
 
-    /* The page's player gesture owns the drag: the pull-to-refresh listener must
-     * not reload the page under it. Set from the page on touchstart. */
-    private volatile boolean pageGestureActive;
     private final OkHttpClient proxyClient = new OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
@@ -697,6 +705,21 @@ public class EmbeddedWebViewPlugin extends Plugin {
     @Override
     public void load() {
         instance = this;
+        /* Layer A commands reach the tab's own page agent. The plugin is the only
+         * owner of the WebViews, so the session never holds one. */
+        VideoSession.setCommandSink((tabId, script) -> {
+            Activity owner = getActivity();
+            if (owner == null) return;
+            owner.runOnUiThread(() -> {
+                Tab tab = tabs.get(tabId);
+                if (tab == null || !javaScriptEnabled) return;
+                try {
+                    tab.view.evaluateJavascript(script, null);
+                } catch (Exception error) {
+                    Log.w(TAG, "Session command failed", error);
+                }
+            });
+        });
         prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         webDarkMode = prefs.getBoolean("webDarkMode", false);
         javaScriptEnabled = prefs.getBoolean("javaScriptEnabled", true);
@@ -770,6 +793,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         registerDownloadWatcher();
         registerCreateDocumentLauncher();
         makeBridgeTransparent();
+        installInlineToolbar();
         /* Record repair and paused-state restore read two JSON files plus every
          * partial file; doing it inline delayed plugin load, and with it the
          * dashboard. The shell fills in after "downloadsRestored". */
@@ -873,6 +897,60 @@ public class EmbeddedWebViewPlugin extends Plugin {
     private FrameLayout rootView() {
         Activity activity = getActivity();
         return activity == null ? null : activity.findViewById(android.R.id.content);
+    }
+
+    /* Layer B floats over the active tab. It lives in the same container as the
+     * WebViews so its coordinates match the page's own. */
+    private InlineVideoToolbar toolbar;
+
+    private void installInlineToolbar() {
+        if (toolbar != null) return;
+        FrameLayout root = rootView();
+        if (root == null) return;
+        InlineVideoToolbar.Host host = new InlineVideoToolbar.Host() {
+            @Override
+            public int activeTabId() {
+                return activeTabId;
+            }
+
+            @Override
+            public View activePageView() {
+                Tab tab = getActiveTab();
+                return tab == null ? null : tab.view;
+            }
+
+            @Override
+            public boolean browserBusy() {
+                return uiOverlayActive || !browserVisible;
+            }
+
+            @Override
+            public void requestPip() {
+                Activity activity = getActivity();
+                if (activity instanceof MainActivity) {
+                    activity.runOnUiThread(((MainActivity) activity)::enterPip);
+                }
+            }
+
+            @Override
+            public void toastMessage(String message) {
+                toast(message);
+            }
+        };
+        toolbar = new InlineVideoToolbar(getContext(), host);
+        root.addView(toolbar, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        VideoSession.addObserver(toolbar);
+    }
+
+    /** Keeps the toolbar above the page WebViews and re-reads the session. */
+    private void refreshToolbar() {
+        if (toolbar == null) {
+            installInlineToolbar();
+            return;
+        }
+        if (toolbar.getParent() != null) toolbar.bringToFront();
+        toolbar.refresh();
     }
 
     private void persistSettings() {
@@ -1053,6 +1131,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 tab.view.setVisibility(desired);
             }
         }
+        refreshToolbar();
     }
 
     private View capacitorContainer() {
@@ -1103,6 +1182,9 @@ public class EmbeddedWebViewPlugin extends Plugin {
         /* The button is drawn per page, so a tab that was in the background
          * still has its own (empty or filled) sniffer state. */
         pushSniffer(tab.id);
+        /* Above the WebView that was just raised. */
+        refreshToolbar();
+        VideoSession.announce(tab.id);
     }
 
     /**
@@ -1261,11 +1343,17 @@ public class EmbeddedWebViewPlugin extends Plugin {
             playYtdlpPage(url);
         }
 
-        /* The page claims this drag for its brightness/volume gesture. */
+        /* Layer A: the page's own player reports what it is doing. Parsed here
+         * and handed to the shared session; nothing is drawn from the bridge
+         * thread. */
         @JavascriptInterface
-        public void gestureActive(boolean active, String token) {
-            if (!secretToken.equals(token)) return;
-            pageGestureActive = active;
+        public void session(String json, String token) {
+            if (!secretToken.equals(token) || json == null) return;
+            try {
+                VideoSession.update(tabId, new JSONObject(json));
+            } catch (Exception error) {
+                Log.w(TAG, "Bad session payload", error);
+            }
         }
 
         /* Would the filter block this URL? The page asks before it hides a slot
@@ -1279,33 +1367,6 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 Log.w(TAG, "Filter lookup failed for " + url, error);
                 return false;
             }
-        }
-
-        /* The page reports its own player state; it decides whether leaving the
-         * app enters PiP and whether the background notification stays up. */
-        @JavascriptInterface
-        public void videoState(boolean playing, String title, String token) {
-            if (!secretToken.equals(token)) return;
-            MainActivity.webVideoPlaying = playing;
-            if (playing) MediaPlaybackService.startWeb(getContext(), title);
-            else MediaPlaybackService.stopWeb(getContext());
-        }
-
-        /* Position and duration for the notification, sent about once a second
-         * while the page plays. Nothing is stored here. */
-        @JavascriptInterface
-        public void mediaProgress(double positionMs, double durationMs, boolean playing,
-                                  String title, String token) {
-            if (!secretToken.equals(token)) return;
-            MediaPlaybackService.updateWebProgress(title, (long) positionMs, (long) durationMs, playing);
-        }
-
-        /* The player's real size, so PiP keeps the video's own shape. */
-        @JavascriptInterface
-        public void videoSize(double width, double height, String token) {
-            if (!secretToken.equals(token)) return;
-            MainActivity.webVideoWidth = (int) width;
-            MainActivity.webVideoHeight = (int) height;
         }
 
         @JavascriptInterface
@@ -1525,6 +1586,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         int index = order.indexOf(id);
         Tab tab = tabs.remove(id);
         destroyTab(tab);
+        VideoSession.remove(id);
         if (id == activeTabId) {
             activeTabId = -1;
             if (selectNeighbour && !tabs.isEmpty()) {
@@ -2037,6 +2099,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             }
             if (javaScriptEnabled) {
                 view.evaluateJavascript(CONTEXT_MENU_JS, null);
+                view.evaluateJavascript(sessionJs(), null);
             }
             if (snifferEnabled) {
                 view.evaluateJavascript(snifferJs(), null);
@@ -2146,10 +2209,6 @@ public class EmbeddedWebViewPlugin extends Plugin {
 
     private class TabChromeClient extends WebChromeClient {
         private final int tabId;
-        /* The site's fullscreen view while it is on screen, with the callback
-         * that has to be told when it leaves. */
-        private View customView;
-        private CustomViewCallback customViewCallback;
 
         TabChromeClient(int tabId) {
             this.tabId = tabId;
@@ -2206,40 +2265,17 @@ public class EmbeddedWebViewPlugin extends Plugin {
         }
 
         /**
-         * The page's own fullscreen button hands WebView a custom view.
-         * Capacitor ships no fullscreen container, so the framework default
-         * leaves a black screen: attach the view to the activity's decor view,
-         * which already covers the display, and the site's own landscape player
-         * works. Every failure is toasted, never swallowed.
+         * The page's own fullscreen button hands WebView a custom view. Layer C
+         * hosts it together with the app's own chrome; the site's player keeps
+         * working because the view stays in the WebView's hierarchy. Every
+         * failure is toasted and the callback answered, never swallowed.
          */
         @Override
         public void onShowCustomView(View view, CustomViewCallback callback) {
             Activity activity = getActivity();
-            Log.d(TAG, "onShowCustomView activity=" + activity + " hasView=" + (view != null)
-                + " current=" + (customView != null));
-            if (activity == null || view == null || customView != null) {
-                try {
-                    callback.onCustomViewHidden();
-                } catch (Exception ignored) {
-                }
-                toast("Fullscreen failed.");
-                return;
-            }
-            try {
-                ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
-                customView = view;
-                customViewCallback = callback;
-                view.setBackgroundColor(Color.BLACK);
-                decor.addView(view, new ViewGroup.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-                decor.setSystemUiVisibility(
-                    View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
-                Log.d(TAG, "Fullscreen view attached to the decor view");
-            } catch (Exception error) {
-                Log.e(TAG, "Fullscreen failed", error);
-                customView = null;
-                customViewCallback = null;
+            Log.d(TAG, "onShowCustomView activity=" + activity + " hasView=" + (view != null));
+            if (activity == null || view == null
+                || !FullscreenVideoPlayer.show(activity, view, callback, tabId)) {
                 try {
                     callback.onCustomViewHidden();
                 } catch (Exception ignored) {
@@ -2250,22 +2286,10 @@ public class EmbeddedWebViewPlugin extends Plugin {
 
         @Override
         public void onHideCustomView() {
-            View view = customView;
-            CustomViewCallback callback = customViewCallback;
-            customView = null;
-            customViewCallback = null;
-            Activity activity = getActivity();
-            if (activity != null) {
-                ViewGroup decor = (ViewGroup) activity.getWindow().getDecorView();
-                if (view != null && view.getParent() == decor) decor.removeView(view);
-                decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
-            }
-            /* The page keeps drawing its own player only after the callback
-             * confirms the custom view is gone. */
-            if (callback != null) callback.onCustomViewHidden();
+            /* The site left fullscreen: the player tears itself down and the page
+             * is already where it wants to be, so the callback is not repeated. */
+            FullscreenVideoPlayer.hidePage();
         }
-
-        @Override
         public void onProgressChanged(WebView view, int newProgress) {
             JSObject data = new JSObject();
             data.put("tabId", tabId);
@@ -2667,6 +2691,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
         runOnUi(call, () -> {
             for (Integer id : new ArrayList<>(tabs.keySet())) {
                 destroyTab(tabs.remove(id));
+                VideoSession.remove(id);
             }
             activeTabId = -1;
             Tab fresh = null;
@@ -2946,6 +2971,7 @@ public class EmbeddedWebViewPlugin extends Plugin {
             } else {
                 bringPageToFront();
             }
+            refreshToolbar();
             call.resolve();
         });
     }
@@ -5745,6 +5771,9 @@ public class EmbeddedWebViewPlugin extends Plugin {
         }
         activeTabId = -1;
         instance = null;
+        VideoSession.removeObserver(toolbar);
+        toolbar = null;
+        VideoSession.release();
         MainActivity.webVideoPlaying = false;
         /* The page that owned the sound is gone with the activity, so the
          * notification must stop claiming it is still playing. */

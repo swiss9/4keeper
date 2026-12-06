@@ -37,6 +37,33 @@ public class MainActivity extends BridgeActivity {
     public static volatile int webVideoWidth;
     public static volatile int webVideoHeight;
 
+    /** PiP and the background notification follow the shared session: the page
+     * player is the only source of truth, and it reports to one place. */
+    private final VideoSession.Observer sessionObserver = session -> {
+        if (session == null || session.tabId != EmbeddedWebViewPlugin.activeTabIdOf()) return;
+        webVideoWidth = session.videoWidth;
+        webVideoHeight = session.videoHeight;
+        boolean playing = session.hasVideo && session.playing;
+        if (playing == webVideoPlaying) return;
+        webVideoPlaying = playing;
+        if (playing) MediaPlaybackService.startWeb(this, session.title);
+        else MediaPlaybackService.stopWeb(this);
+    };
+
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    private final Runnable progressTick = new Runnable() {
+        @Override
+        public void run() {
+            VideoSession session = VideoSession.of(EmbeddedWebViewPlugin.activeTabIdOf());
+            if (session != null && webVideoPlaying) {
+                MediaPlaybackService.updateWebProgress(session.title,
+                    (long) session.positionMs, (long) session.durationMs, session.playing);
+            }
+            mainHandler.postDelayed(this, 1000);
+        }
+    };
+
     /** Entered from the page's PiP button and from onUserLeaveHint. */
     public void enterPip() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return;
@@ -128,11 +155,21 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(EmbeddedWebViewPlugin.class);
         installCrashHandler();
         super.onCreate(savedInstanceState);
+        VideoSession.addObserver(sessionObserver);
+        progressTick.run();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             getWindow().setStatusBarContrastEnforced(false);
             getWindow().setNavigationBarContrastEnforced(false);
         }
         Log.d(TAG, "Download folder: " + downloadFolder(this).getAbsolutePath());
+    }
+
+    @Override
+    public void onDestroy() {
+        VideoSession.removeObserver(sessionObserver);
+        mainHandler.removeCallbacks(progressTick);
+        FullscreenVideoPlayer.release(this);
+        super.onDestroy();
     }
 
     /* The app dies before any UI can report why, so Logcat is the only witness:

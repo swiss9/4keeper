@@ -102,183 +102,11 @@
     root.appendChild(sheet);
     (d.body || d.documentElement).appendChild(host);
 
-    /* Overlay player: a transparent layer over the site's <video> that owns our
-     * Play/Pause and PiP buttons plus the brightness/volume gestures. It lives in
-     * the shadow tree, so site CSS can neither style nor hide it. */
-    var overlay = d.createElement('div');
-    overlay.id = '4k-overlay';
-    overlay.style.cssText = 'position:fixed;display:none;z-index:2147483645;pointer-events:none;'
-      + 'font:600 15px system-ui,-apple-system,sans-serif';
-
-    /* Quetta-style bar: one horizontal pill under the player's right edge, in
-     * the app's own palette (#09090b surfaces, #fafafa glyphs, 22px corners).
-     * The site's control bar, centre play button and progress line stay clear. */
-    var pill = d.createElement('div');
-    pill.id = '4k-pill';
-    pill.style.cssText = 'position:absolute;right:10px;display:flex;gap:2px;padding:4px;'
-      + 'border-radius:24px;background:rgba(18,18,20,.82);'
-      + '-webkit-backdrop-filter:blur(18px) saturate(160%);'
-      + 'backdrop-filter:blur(18px) saturate(160%);border:1px solid rgba(255,255,255,.1);'
-      + 'box-shadow:0 10px 28px rgba(0,0,0,.5);pointer-events:auto';
-
-    function glyph(paths, filled) {
-      var svg = d.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      svg.setAttribute('viewBox', '0 0 24 24');
-      svg.setAttribute('width', '20');
-      svg.setAttribute('height', '20');
-      svg.setAttribute('aria-hidden', 'true');
-      svg.style.cssText = 'display:block';
-      for (var i = 0; i < paths.length; i++) {
-        var path = d.createElementNS('http://www.w3.org/2000/svg', 'path');
-        path.setAttribute('d', paths[i]);
-        if (filled) {
-          path.setAttribute('fill', 'currentColor');
-        } else {
-          path.setAttribute('fill', 'none');
-          path.setAttribute('stroke', 'currentColor');
-          path.setAttribute('stroke-width', '2');
-          path.setAttribute('stroke-linecap', 'round');
-          path.setAttribute('stroke-linejoin', 'round');
-        }
-        svg.appendChild(path);
-      }
-      return svg;
-    }
-
-    function pillButton(label, paths, filled, primary) {
-      var button = d.createElement('button');
-      button.type = 'button';
-      button.setAttribute('aria-label', label);
-      button.style.cssText = 'width:40px;height:40px;border:0;border-radius:20px;cursor:pointer;'
-        + 'padding:0;display:flex;align-items:center;justify-content:center;'
-        + (primary
-          ? 'background:#fafafa;color:#09090b;'
-          : 'background:transparent;color:#f4f4f5;');
-      button.appendChild(glyph(paths, filled));
-      return button;
-    }
-
-    var playToggle = pillButton('Play or pause', ['M8 5v14l11-7.5z'], true, true);
-    var pipBtn = pillButton('Picture in picture',
-      ['M4 5h16v14H4z', 'M11 11h6v5h-6z'], false, false);
-    /* Playback controls only: the floating button is the one way into the
-     * download sheet, so the pill never shows a second download icon. */
-    pill.appendChild(playToggle);
-    pill.appendChild(pipBtn);
-
-    var hud = d.createElement('div');
-    hud.style.cssText = 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);'
-      + 'min-width:136px;padding:10px 14px;border-radius:16px;background:rgba(21,21,25,.88);'
-      + 'border:1px solid rgba(255,255,255,.1);color:#f4f4f5;'
-      + 'font:600 13px system-ui,-apple-system,sans-serif;text-align:center;opacity:0;'
-      + 'transition:opacity .18s ease;pointer-events:none';
-    var hudLabel = d.createElement('div');
-    var hudBar = d.createElement('div');
-    hudBar.style.cssText = 'height:4px;border-radius:2px;background:rgba(255,255,255,.24);'
-      + 'margin-top:8px;overflow:hidden';
-    var hudFill = d.createElement('div');
-    hudFill.style.cssText = 'height:100%;width:0;background:#fafafa';
-    hudBar.appendChild(hudFill);
-    hud.appendChild(hudLabel);
-    hud.appendChild(hudBar);
-
-    overlay.appendChild(hud);
-    overlay.appendChild(pill);
-
-    /* The brightness drag dims the player, not the phone: a window-level
-     * brightness change darkened the whole app, and the system volume change
-     * took every other app's sound with it. */
-    var dim = d.createElement('div');
-    dim.style.cssText = 'position:absolute;inset:0;background:#000;opacity:0;'
-      + 'pointer-events:none;transition:opacity .1s linear';
-    overlay.insertBefore(dim, overlay.firstChild);
-    /* Player brightness, 1 = untouched. Only this tab can change it. */
-    var dimLevel = 1;
-
-    var lastReported = null;
-    /* The page's own player is the source of truth: PiP entry, the background
-     * notification and the media session all follow this one flag. */
-    function reportState(video) {
-      var playing = !!video && !video.paused;
-      if (playing === lastReported) return;
-      lastReported = playing;
-      try {
-        window.FourKeeperHost.videoState(playing, pageTitle(), tk);
-      } catch (e) {
-      }
-    }
-
-    /* The notification's progress bar and clock come from the page: the WebView
-     * owns the playback, so nothing native knows where the video is. */
-    function reportProgress() {
-      var video = biggestVideo();
-      /* A live stream has an infinite duration, which would reach the
-       * notification as a nonsense clock. */
-      if (!video || video.paused || !video.duration || !isFinite(video.duration)) return;
-      try {
-        window.FourKeeperHost.mediaProgress(
-          video.currentTime * 1000, video.duration * 1000, true, pageTitle(), tk);
-      } catch (e) {
-      }
-    }
-
-    /* PiP keeps the video's shape; the size is only known once metadata loads. */
-    var lastSize = '';
-    function reportSize(video) {
-      if (!video || !video.videoWidth || !video.videoHeight) return;
-      var size = video.videoWidth + 'x' + video.videoHeight;
-      if (size === lastSize) return;
-      lastSize = size;
-      try {
-        window.FourKeeperHost.videoSize(video.videoWidth, video.videoHeight, tk);
-      } catch (e) {
-      }
-    }
-
-    function paint() {
-      var video = biggestVideo();
-      var playing = !!video && !video.paused;
-      clear(playToggle);
-      playToggle.appendChild(playing
-        ? glyph(['M7 5h3.5v14H7z', 'M13.5 5H17v14h-3.5z'], true)
-        : glyph(['M8 5v14l11-7.5z'], true));
-      playToggle.setAttribute('aria-label', playing ? 'Pause' : 'Play');
-      reportState(video);
-    }
-
-    playToggle.onclick = function (event) {
-      event.stopPropagation();
-      event.preventDefault();
-      var video = biggestVideo();
-      if (!video) return;
-      if (video.paused) video.play();
-      else video.pause();
-      setTimeout(paint, 120);
-    };
-    pipBtn.onclick = function (event) {
-      event.stopPropagation();
-      event.preventDefault();
-      try {
-        window.FourKeeperHost.requestPiP(tk);
-      } catch (e) {
-      }
-    };
-
-    /* Play/pause can also come from the site's own controls, the lock screen or
-     * the notification, so the state is read from the element, not from a tap. */
-    d.addEventListener('play', function (event) {
-      if (event.target && event.target.tagName === 'VIDEO') paint();
-    }, true);
-    d.addEventListener('pause', function (event) {
-      if (event.target && event.target.tagName === 'VIDEO') paint();
-    }, true);
-    d.addEventListener('ended', function (event) {
-      if (event.target && event.target.tagName === 'VIDEO') paint();
-    }, true);
-
-    /* The overlay follows only a player the user is actually watching: a feed
-     * preview, a hover thumbnail or a video scrolled out of view never gets it. */
-    var activeVideo = null;
+    /* Player UI lives in the native layers now: InlineVideoToolbar draws the
+     * floating controls and FullscreenVideoPlayer owns every gesture. This file
+     * keeps the download sheet, the empty ad slots and the stall watchdog, and
+     * it adds no touch listener at all, so the site's own player keeps every
+     * tap, drag and scroll. */
 
     function visibleBox(video) {
       var r = video.getBoundingClientRect();
@@ -289,16 +117,6 @@
       var shown = Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0);
       if (shown < Math.min(r.height, window.innerHeight) * 0.6) return null;
       return r;
-    }
-
-    /* Brightness and volume belong to a player that owns the screen. An inline
-     * player shares it with the page, so the same vertical drag there is a page
-     * scroll: that is what kept changing the volume while browsing for a video. */
-    function fullscreen(video) {
-      if (!video) return false;
-      var r = video.getBoundingClientRect();
-      return r.width >= window.innerWidth * 0.95 && r.height >= window.innerHeight * 0.85
-        && r.top <= 8;
     }
 
     function biggestVideo() {
@@ -315,44 +133,6 @@
       return best;
     }
 
-    /* Controls exist for a video that plays, or played and was paused here.
-     * A muted looping preview is site chrome, not the video the user opened. */
-    function watching(video) {
-      if (!video || video.ended) return false;
-      if (d.visibilityState === 'hidden') return false;
-      if (video.muted && video.loop) return false;
-      if (!video.paused) {
-        activeVideo = video;
-        return true;
-      }
-      return video === activeVideo;
-    }
-
-    /* Quetta placement: the pill hangs under the player's right edge, over the
-     * page below it. A player that reaches the screen bottom (fullscreen,
-     * landscape) keeps the pill inside its lower-right corner instead. */
-    function placePlay() {
-      var video = biggestVideo();
-      if (!watching(video)) {
-        overlay.style.display = 'none';
-        bindGestures(false);
-        syncFab();
-        return;
-      }
-      var r = video.getBoundingClientRect();
-      var h = r.height;
-      var top = r.bottom + 56 <= window.innerHeight ? h + 8 : h - 56;
-      overlay.style.display = 'block';
-      overlay.style.left = Math.round(r.left) + 'px';
-      overlay.style.top = Math.round(r.top) + 'px';
-      overlay.style.width = Math.round(r.width) + 'px';
-      overlay.style.height = Math.round(r.height) + 'px';
-      pill.style.top = Math.max(8, Math.round(top)) + 'px';
-      bindGestures(true);
-      syncFab();
-      paint();
-    }
-
     /* The sheet is reachable from one place only, so the floating button follows
      * what the sheet itself would show: a stream, a <video>, or an extractable
      * page. Pages with none of those keep the screen free. */
@@ -362,157 +142,6 @@
 
     function syncFab() {
       fab.style.display = hasMedia() ? 'flex' : 'none';
-    }
-
-    /* Leaving the page or the app takes the overlay and any half-finished drag
-     * with it, so nothing keeps steering the phone from a hidden page. */
-    function asleep() {
-      dropGesture();
-      bindGestures(false);
-      hud.style.opacity = '0';
-      if (hudTimer) {
-        clearTimeout(hudTimer);
-        hudTimer = null;
-      }
-      overlay.style.display = 'none';
-      syncFab();
-    }
-    d.addEventListener('visibilitychange', function () {
-      if (d.visibilityState === 'hidden') asleep();
-      else placePlay();
-    });
-    window.addEventListener('blur', asleep);
-    window.addEventListener('focus', placePlay);
-    window.addEventListener('scroll', placePlay, { passive: true, capture: true });
-    window.addEventListener('resize', placePlay);
-    root.appendChild(overlay);
-
-    /* Gestures listen from the document capture phase and never intercept a
-     * tap: a touch on the player still reaches the site's own controls with a
-     * real, trusted event (a synthetic click is ignored by YouTube and friends,
-     * which is what made the first tap look dead). Only a vertical drag that
-     * starts on the playing video is claimed: at once when the player fills the
-     * screen, otherwise only after a short hold, so a scroll over a video stays
-     * a scroll. */
-    var gesture = null;
-    var hudTimer = null;
-    var holdTimer = null;
-    var gestureBound = false;
-
-    function onGestureStart(event) {
-      dropGesture();
-      if (overlay.style.display !== 'block') return;
-      var touch = event.touches && event.touches[0];
-      if (!touch) return;
-      var video = biggestVideo();
-      if (!video || video.paused || video.ended || d.visibilityState === 'hidden') return;
-      var box = video.getBoundingClientRect();
-      if (touch.clientX < box.left || touch.clientX > box.right
-        || touch.clientY < box.top || touch.clientY > box.bottom) return;
-      /* The pill is above the player: its buttons belong to us, not the drag. */
-      var control = pill.getBoundingClientRect();
-      if (touch.clientX >= control.left && touch.clientX <= control.right
-        && touch.clientY >= control.top && touch.clientY <= control.bottom) return;
-      var left = touch.clientX < box.left + box.width / 2;
-      gesture = {
-        x: touch.clientX,
-        y: touch.clientY,
-        left: left,
-        height: Math.max(200, box.height),
-        /* A fullscreen player leaves nothing to scroll, so it can claim the drag
-         * at once. In the page the same drag is normally a scroll, so the finger
-         * has to rest first: moving before the hold ends scrolls the page. */
-        armed: fullscreen(video),
-        fired: false,
-        level: left ? dimLevel : (typeof video.volume === 'number' ? video.volume : 1)
-      };
-      if (!gesture.armed) {
-        holdTimer = setTimeout(function () {
-          holdTimer = null;
-          if (gesture) gesture.armed = true;
-        }, 180);
-      }
-    }
-
-    function dropGesture() {
-      if (holdTimer) {
-        clearTimeout(holdTimer);
-        holdTimer = null;
-      }
-      gesture = null;
-      /* The app pulls to refresh on a downward drag at the top of the page,
-       * which is exactly what this gesture looks like from the native side. */
-      claimGesture(false);
-    }
-
-    function claimGesture(active) {
-      try {
-        window.FourKeeperHost.gestureActive(active, tk);
-      } catch (e) {
-      }
-    }
-
-    function onGestureMove(event) {
-      if (!gesture) return;
-      var touch = event.touches && event.touches[0];
-      if (!touch) return;
-      var delta = touch.clientY - gesture.y;
-      if (!gesture.armed) {
-        /* The page owns this touch: it is scrolling, not changing a level. */
-        if (Math.abs(delta) > 10 || Math.abs(touch.clientX - gesture.x) > 10) dropGesture();
-        return;
-      }
-      if (!gesture.fired) {
-        /* A drag that is mostly sideways is a page swipe, not a level change. */
-        if (Math.abs(delta) < 12) return;
-        if (Math.abs(delta) < Math.abs(touch.clientX - gesture.x) * 1.2) return;
-        gesture.fired = true;
-        claimGesture(true);
-      }
-      /* The player owns this drag: the page must neither scroll nor see it. */
-      event.stopPropagation();
-      if (event.cancelable) event.preventDefault();
-      var level = gesture.level - delta / gesture.height;
-      level = Math.max(0, Math.min(1, level));
-      if (gesture.left) {
-        dimLevel = level;
-        dim.style.opacity = String((1 - level) * 0.75);
-        showHud('Brightness', level);
-      } else {
-        setVideoVolume(level);
-        showHud('Volume', level);
-      }
-    }
-
-    function onGestureEnd(event) {
-      /* A claimed drag is not a tap: letting the page see the release is what
-       * made players react (double-tap speed, pause) after a brightness pull. */
-      if (gesture && gesture.fired && event) {
-        event.stopPropagation();
-      }
-      dropGesture();
-    }
-
-    /* Bound only while the controls are on screen, so pages that never show a
-     * player keep their normal passive scrolling. */
-    function bindGestures(on) {
-      if (on === gestureBound) return;
-      gestureBound = on;
-      var method = on ? 'addEventListener' : 'removeEventListener';
-      d[method]('touchstart', onGestureStart, { capture: true, passive: true });
-      d[method]('touchmove', onGestureMove, { capture: true, passive: false });
-      d[method]('touchend', onGestureEnd, { capture: true, passive: true });
-      d[method]('touchcancel', onGestureEnd, { capture: true, passive: true });
-      if (!on) dropGesture();
-    }
-
-    /* The page's own element, so a video playing in another app keeps its
-     * volume. STREAM_MUSIC is global and was moving that too. */
-    function setVideoVolume(level) {
-      var video = biggestVideo();
-      if (!video) return;
-      video.muted = level <= 0.01;
-      video.volume = Math.max(0, Math.min(1, level));
     }
 
     /* An in-stream ad is a second video the network layer cannot block: the
@@ -590,17 +219,6 @@
           parent = parent.parentElement;
         }
       }
-    }
-
-    function showHud(label, value) {
-      hudLabel.textContent = label + ' ' + Math.round(value * 100) + '%';
-      hudFill.style.width = Math.round(Math.max(0, Math.min(1, value)) * 100) + '%';
-      hud.style.opacity = '1';
-      if (hudTimer) clearTimeout(hudTimer);
-      hudTimer = setTimeout(function () {
-        hud.style.opacity = '0';
-        hudTimer = null;
-      }, 900);
     }
 
     var items = [];
@@ -1021,7 +639,7 @@
      * stops a reload loop when the site itself is broken. */
     var stallSince = 0;
     function recoverStall(video) {
-      if (!video || overlay.style.display !== 'block' || video.paused || video.ended
+      if (!video || video.paused || video.ended
         || video.currentTime > 0.5 || video.readyState >= 3 || navigator.onLine === false) {
         stallSince = 0;
         return;
@@ -1050,10 +668,8 @@
           (d.body || d.documentElement).appendChild(host);
         }
         var video = biggestVideo();
-        placePlay();
-        reportProgress();
-        reportSize(video);
         recoverStall(video);
+        syncFab();
         if (tick % 2 === 0) skipAd();
         if (tick % 3 === 0) dropAdSlots();
         if (location.href !== lastHref) {

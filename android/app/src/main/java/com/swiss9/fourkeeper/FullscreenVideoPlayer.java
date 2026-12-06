@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.media.AudioManager;
 import android.os.Handler;
 import android.os.Looper;
@@ -26,6 +27,7 @@ import android.widget.TextView;
 
 import androidx.activity.ComponentActivity;
 import androidx.activity.OnBackPressedCallback;
+import androidx.core.graphics.Insets;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -93,6 +95,7 @@ public final class FullscreenVideoPlayer extends FrameLayout {
     private final Activity activity;
     private final int tabId;
     private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Runnable geometryUpdate = this::applyChromeGeometry;
     private final Runnable autoHide = () -> setControlsVisible(false);
     private final Runnable ticker = new Runnable() {
         @Override
@@ -142,7 +145,12 @@ public final class FullscreenVideoPlayer extends FrameLayout {
     private int maxVolume;
     private long startPosition;
     private long seekTarget;
-    private boolean tapClaimed;
+    /** The touch could still become a clean tap on the picture, not our chrome. */
+    private boolean tapCandidate;
+    /** The video's own box inside this view: letterboxed, never the whole screen. */
+    private final Rect content = new Rect();
+    private int insetTop;
+    private int insetBottom;
 
     private FullscreenVideoPlayer(Activity activity, int tabId) {
         super(activity);
@@ -161,37 +169,40 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         addView(videoSlot, new LayoutParams(
             LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
-        /* Top: close, title, lock. A single floating row, no scrim. */
+        /* Top: close, title, lock in one compact pill. A full-width bar would
+         * cover the site's own top chrome on either side of the picture. */
         topBar = new LinearLayout(context);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(PlayerUi.dp(context, 12), PlayerUi.dp(context, 10),
-            PlayerUi.dp(context, 12), PlayerUi.dp(context, 10));
-        topBar.setBackgroundColor(PlayerUi.FLOATING);
-        FrameLayout closeButton = PlayerUi.iconButton(context, "close", 44, v -> requestClose());
-        topBar.addView(closeButton);
-        titleView = PlayerUi.text(context, 14, PlayerUi.PRIMARY, true);
-        titleView.setPadding(PlayerUi.dp(context, 10), 0, PlayerUi.dp(context, 10), 0);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(
-            0, PlayerUi.dp(context, 44), 1f);
-        titleView.setLayoutParams(titleParams);
+        int edge = PlayerUi.dp(context, 4);
+        topBar.setPadding(edge, edge, edge, edge);
+        topBar.setBackground(PlayerUi.rounded(PlayerUi.FLOATING,
+            PlayerUi.dp(context, 26), Math.max(1, PlayerUi.dp(context, 0.5f)), 0x1AFFFFFF));
+        topBar.setElevation(PlayerUi.dp(context, 8));
+        topBar.addView(PlayerUi.iconButton(context, "close", 44, v -> requestClose()));
+        titleView = PlayerUi.text(context, 13, PlayerUi.PRIMARY, true);
+        titleView.setPadding(PlayerUi.dp(context, 6), 0, PlayerUi.dp(context, 6), 0);
+        titleView.setSingleLine(true);
         titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        topBar.addView(titleView);
+        topBar.addView(titleView, new LinearLayout.LayoutParams(
+            LayoutParams.WRAP_CONTENT, PlayerUi.dp(context, 44)));
         topBar.addView(PlayerUi.iconButton(context, "lock", 44, v -> setLocked(true)));
         LayoutParams topParams = new LayoutParams(
-            LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        topParams.gravity = Gravity.TOP;
+            LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        topParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         topBar.setLayoutParams(topParams);
         addView(topBar);
 
-        /* Bottom: play, time, seek, speed. */
+        /* Bottom: play, time, seek, speed. A floating pill, not a bar: the band
+         * under it belongs to the site's own control bar. */
         bottomBar = new LinearLayout(context);
         bottomBar.setOrientation(LinearLayout.HORIZONTAL);
         bottomBar.setGravity(Gravity.CENTER_VERTICAL);
         int pad = PlayerUi.dp(context, 4);
         bottomBar.setPadding(pad, pad, pad, pad);
         bottomBar.setBackground(PlayerUi.rounded(PlayerUi.FLOATING,
-            PlayerUi.dp(context, 28), Math.max(1, PlayerUi.dp(context, 0.5f)), 0x1AFFFFFF));
+            PlayerUi.dp(context, 26), Math.max(1, PlayerUi.dp(context, 0.5f)), 0x1AFFFFFF));
+        bottomBar.setElevation(PlayerUi.dp(context, 8));
         FrameLayout playButton = PlayerUi.iconButton(context, "play", 44, v -> togglePlay());
         playIcon = (PlayerUi.IconView) playButton.getChildAt(0);
         bottomBar.addView(playButton);
@@ -212,7 +223,7 @@ public final class FullscreenVideoPlayer extends FrameLayout {
             android.content.res.ColorStateList.valueOf(0x40FFFFFF));
         seekBar.setThumbTintList(android.content.res.ColorStateList.valueOf(PlayerUi.PRIMARY));
         seekBar.setLayoutParams(new LinearLayout.LayoutParams(
-            0, PlayerUi.dp(context, 44), 1f));
+            PlayerUi.dp(context, 140), PlayerUi.dp(context, 40)));
         bottomBar.addView(seekBar);
 
         speedView = PlayerUi.text(context, 12, PlayerUi.PRIMARY, true);
@@ -226,10 +237,8 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         bottomBar.addView(speedView);
 
         LayoutParams bottomParams = new LayoutParams(
-            LayoutParams.MATCH_PARENT, PlayerUi.dp(context, 56));
-        bottomParams.gravity = Gravity.BOTTOM;
-        bottomParams.setMargins(PlayerUi.dp(context, 12), 0,
-            PlayerUi.dp(context, 12), PlayerUi.dp(context, 12));
+            LayoutParams.WRAP_CONTENT, PlayerUi.dp(context, 52));
+        bottomParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
         bottomBar.setLayoutParams(bottomParams);
         addView(bottomBar);
 
@@ -254,7 +263,6 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         LayoutParams speedParams = new LayoutParams(
             LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
         speedParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        speedParams.bottomMargin = PlayerUi.dp(context, 76);
         speedRow.setLayoutParams(speedParams);
         addView(speedRow);
 
@@ -296,6 +304,18 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         unlockButton.setLayoutParams(unlockParams);
         unlockButton.setVisibility(GONE);
         addView(unlockButton);
+
+        /* Cutouts and gesture areas move the usable picture; the chrome follows. */
+        setOnApplyWindowInsetsListener((view, windowInsets) -> {
+            Insets bars = WindowInsetsCompat.toWindowInsetsCompat(windowInsets, view)
+                .getInsets(WindowInsetsCompat.Type.systemBars());
+            if (bars.top != insetTop || bars.bottom != insetBottom) {
+                insetTop = bars.top;
+                insetBottom = bars.bottom;
+                requestChromeGeometry();
+            }
+            return windowInsets;
+        });
 
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
@@ -341,6 +361,7 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         tick();
         handler.postDelayed(ticker, TICK_MS);
         scheduleAutoHide();
+        requestChromeGeometry();
     }
 
     /* ---------------------------------------------------------- lifecycle --- */
@@ -359,6 +380,82 @@ public final class FullscreenVideoPlayer extends FrameLayout {
     private void onSession(VideoSession session) {
         if (session == null || session.tabId != tabId || finished) return;
         titleView.setText(session.title == null ? "" : session.title);
+        applyChromeGeometry();
+    }
+
+    @Override
+    protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
+        super.onSizeChanged(width, height, oldWidth, oldHeight);
+        requestChromeGeometry();
+    }
+
+    /** Geometry changes layout params, so it waits for the layout pass to end. */
+    private void requestChromeGeometry() {
+        removeCallbacks(geometryUpdate);
+        post(geometryUpdate);
+    }
+
+    /* ---------------------------------------------------------- geometry --- */
+
+    /**
+     * Places the chrome inside the video's own box, never over the band the
+     * site draws its control bar in. Everything is derived from the picture and
+     * the window insets, so no screen gets a hand-tuned offset: the gap under
+     * the pill grows with the picture and shrinks with it.
+     */
+    private void applyChromeGeometry() {
+        if (finished || getWidth() == 0 || getHeight() == 0) return;
+        updateContentBox();
+        int pillHeight = PlayerUi.dp(activity, 52);
+        /* The band the site's own bar draws in: it grows with the picture, with a
+         * floor for a normal phone bar, so ours always clears it. */
+        int band = Math.max(PlayerUi.dp(activity, 56), Math.round(content.height() * 0.12f));
+        int bottom = (getHeight() - content.bottom) + band + insetBottom;
+        /* A window too short for both a site bar and the pill keeps the pill on
+         * screen; the band gives way first, never the picture's own controls. */
+        int top = getHeight() - bottom - pillHeight;
+        int floor = PlayerUi.dp(activity, 8) + insetTop;
+        if (top < floor) bottom = Math.max(0, getHeight() - pillHeight - floor);
+        setMargin(bottomBar, bottom, false);
+        setMargin(speedRow, bottom + pillHeight + PlayerUi.dp(activity, 8), false);
+        setMargin(topBar, content.top + PlayerUi.dp(activity, 10) + insetTop, true);
+
+        int seekWidth = Math.max(PlayerUi.dp(activity, 96),
+            Math.min(PlayerUi.dp(activity, 200), Math.round(content.width() * 0.3f)));
+        LinearLayout.LayoutParams seekParams =
+            (LinearLayout.LayoutParams) seekBar.getLayoutParams();
+        if (seekParams.width != seekWidth) {
+            seekParams.width = seekWidth;
+            seekBar.setLayoutParams(seekParams);
+        }
+        int titleWidth = Math.max(PlayerUi.dp(activity, 90),
+            Math.min(PlayerUi.dp(activity, 200), Math.round(content.width() * 0.4f)));
+        /* setMaxWidth always relayouts, and the session reports on every scroll. */
+        if (titleView.getMaxWidth() != titleWidth) titleView.setMaxWidth(titleWidth);
+    }
+
+    private void setMargin(View view, int margin, boolean top) {
+        LayoutParams params = (LayoutParams) view.getLayoutParams();
+        if (top ? params.topMargin == margin : params.bottomMargin == margin) return;
+        if (top) params.topMargin = margin;
+        else params.bottomMargin = margin;
+        view.setLayoutParams(params);
+    }
+
+    /** The letterboxed picture the site's player is showing, not the whole view. */
+    private void updateContentBox() {
+        int width = getWidth();
+        int height = getHeight();
+        content.set(0, 0, width, height);
+        VideoSession session = VideoSession.of(tabId);
+        if (session == null || session.videoWidth <= 0 || session.videoHeight <= 0) return;
+        float scale = Math.min(width / (float) session.videoWidth,
+            height / (float) session.videoHeight);
+        int pictureWidth = Math.round(session.videoWidth * scale);
+        int pictureHeight = Math.round(session.videoHeight * scale);
+        int left = (width - pictureWidth) / 2;
+        int top = (height - pictureHeight) / 2;
+        content.set(left, top, left + pictureWidth, top + pictureHeight);
     }
 
     private void tick() {
@@ -471,8 +568,7 @@ public final class FullscreenVideoPlayer extends FrameLayout {
 
     private void scheduleAutoHide() {
         handler.removeCallbacks(autoHide);
-        VideoSession session = VideoSession.of(tabId);
-        if (session == null || !session.playing) return;
+        if (finished || locked || speedOpen || draggingSeek) return;
         handler.postDelayed(autoHide, AUTO_HIDE_MS);
     }
 
@@ -556,6 +652,46 @@ public final class FullscreenVideoPlayer extends FrameLayout {
 
     /* ----------------------------------------------------------- gestures --- */
 
+    /* A tap is never taken from the site. Every tap on the picture reaches the
+     * page's own player, so its play button, settings, captions and progress bar
+     * behave exactly as without us; a clean tap only flips our own chrome. */
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        if (!finished && !locked) {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = event.getX();
+                    downY = event.getY();
+                    gesture = NONE;
+                    tapCandidate = !inside(topBar, event) && !inside(bottomBar, event)
+                        && !(speedOpen && inside(speedRow, event)) && !inside(hud, event);
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (tapCandidate) {
+                        int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                        if (Math.abs(event.getX() - downX) > slop
+                            || Math.abs(event.getY() - downY) > slop) {
+                            tapCandidate = false;
+                        }
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                    if (tapCandidate) {
+                        tapCandidate = false;
+                        if (speedOpen) setSpeedRowOpen(false);
+                        else setControlsVisible(!controlsVisible);
+                    }
+                    break;
+                case MotionEvent.ACTION_CANCEL:
+                    tapCandidate = false;
+                    break;
+                default:
+                    break;
+            }
+        }
+        return super.dispatchTouchEvent(event);
+    }
+
     @Override
     public boolean onInterceptTouchEvent(MotionEvent event) {
         if (finished) return true;
@@ -565,27 +701,7 @@ public final class FullscreenVideoPlayer extends FrameLayout {
             }
             return true;
         }
-        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-            downX = event.getX();
-            downY = event.getY();
-            gesture = NONE;
-            tapClaimed = false;
-            if (controlsVisible) {
-                /* Our chrome and the site's controls both work; a drag is claimed
-                 * by onTouchEvent only after it leaves the slop. */
-                if (inside(topBar, event) || inside(bottomBar, event)
-                    || (speedOpen && inside(speedRow, event))) {
-                    return false;
-                }
-                return false;
-            }
-            /* Controls hidden: the first clean tap brings ours back. */
-            if (tapZone(event)) {
-                tapClaimed = true;
-                return true;
-            }
-            return false;
-        }
+        /* Only a drag is taken from the site; taps stay where they landed. */
         if (event.getActionMasked() == MotionEvent.ACTION_MOVE && gesture == NONE) {
             float dx = event.getX() - downX;
             float dy = event.getY() - downY;
@@ -597,11 +713,6 @@ public final class FullscreenVideoPlayer extends FrameLayout {
                 && Math.abs(dx) > Math.abs(dy) * 1.5f) {
                 return true;
             }
-            if (tapClaimed && (Math.abs(dx) > slop || Math.abs(dy) > slop)) {
-                tapClaimed = false;
-                return false;
-            }
-            return tapClaimed;
         }
         return false;
     }
@@ -612,26 +723,18 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         if (locked) return true;
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
-                downX = event.getX();
-                downY = event.getY();
-                gesture = NONE;
+                /* Nobody under us wanted the stream; gestures need it. */
                 return true;
             case MotionEvent.ACTION_MOVE:
                 if (gesture == NONE) beginGesture(event);
                 else stepGesture(event);
                 return true;
             case MotionEvent.ACTION_UP:
-                if (gesture == NONE) {
-                    /* Claimed tap: show the chrome again. */
-                    setControlsVisible(true);
-                    tapClaimed = false;
-                    return true;
-                }
                 if (gesture == SEEK) seekTo(seekTarget);
-                endGesture();
+                if (gesture != NONE) endGesture();
                 return true;
             case MotionEvent.ACTION_CANCEL:
-                endGesture();
+                if (gesture != NONE) endGesture();
                 return true;
             default:
                 return true;
@@ -695,13 +798,6 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         handler.removeCallbacks(hideHud);
         handler.postDelayed(hideHud, 350);
         scheduleAutoHide();
-    }
-
-    private boolean tapZone(MotionEvent event) {
-        float x = event.getX();
-        float y = event.getY();
-        return x > getWidth() * 0.12f && x < getWidth() * 0.88f
-            && y > getHeight() * 0.16f && y < getHeight() * 0.84f;
     }
 
     private static boolean inside(View view, MotionEvent event) {

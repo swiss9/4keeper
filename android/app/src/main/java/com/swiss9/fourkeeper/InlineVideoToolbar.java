@@ -3,6 +3,7 @@ package com.swiss9.fourkeeper;
 import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
@@ -41,6 +42,8 @@ final class InlineVideoToolbar extends FrameLayout implements VideoSession.Obser
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable hideAfterPause = this::refresh;
     private boolean visible;
+    /** Last moment the page player was seen playing; the pause grace runs off it. */
+    private long lastPlayingAt;
 
     InlineVideoToolbar(Context context, Host host) {
         super(context);
@@ -100,13 +103,17 @@ final class InlineVideoToolbar extends FrameLayout implements VideoSession.Obser
             return;
         }
         /* A paused page video gets a moment to be resumed before the toolbar
-         * leaves it alone; a playing one keeps the controls. */
+         * leaves it alone; a playing one keeps the controls. Comparing times
+         * instead of re-posting on every pass is what makes the grace expire. */
+        long now = SystemClock.uptimeMillis();
+        if (session.playing) lastPlayingAt = now;
+        long paused = now - lastPlayingAt;
+        if (!session.playing && paused >= PAUSE_GRACE_MS) {
+            setVisible(false);
+            return;
+        }
         if (!session.playing) {
-            if (!visible) {
-                setVisible(false);
-                return;
-            }
-            handler.postDelayed(hideAfterPause, PAUSE_GRACE_MS);
+            handler.postDelayed(hideAfterPause, Math.max(16, PAUSE_GRACE_MS - paused));
         }
         setVisible(true);
         playIcon.setIcon(session.playing ? "pause" : "play");

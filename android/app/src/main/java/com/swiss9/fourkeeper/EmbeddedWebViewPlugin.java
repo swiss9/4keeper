@@ -5773,6 +5773,8 @@ public class EmbeddedWebViewPlugin extends Plugin {
         instance = null;
         VideoSession.removeObserver(toolbar);
         toolbar = null;
+        /* A destroyed plugin must not keep answering commands for its WebViews. */
+        VideoSession.setCommandSink(null);
         VideoSession.release();
         MainActivity.webVideoPlaying = false;
         /* The page that owned the sound is gone with the activity, so the

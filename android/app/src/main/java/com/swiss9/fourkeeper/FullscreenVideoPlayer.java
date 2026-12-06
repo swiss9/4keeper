@@ -107,7 +107,7 @@ public final class FullscreenVideoPlayer extends FrameLayout {
 
     private FrameLayout videoSlot;
     private LinearLayout topBar;
-    private LinearLayout bottomBar;
+    private LinearLayout playBar;
     private LinearLayout speedRow;
     private FrameLayout hud;
     private TextView hudLabel;
@@ -147,10 +147,11 @@ public final class FullscreenVideoPlayer extends FrameLayout {
     private long seekTarget;
     /** The touch could still become a clean tap on the picture, not our chrome. */
     private boolean tapCandidate;
+    /** Whether the locked player is holding the current touch stream. */
+    private boolean lockedGrab;
     /** The video's own box inside this view: letterboxed, never the whole screen. */
     private final Rect content = new Rect();
     private int insetTop;
-    private int insetBottom;
 
     private FullscreenVideoPlayer(Activity activity, int tabId) {
         super(activity);
@@ -193,19 +194,20 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         topBar.setLayoutParams(topParams);
         addView(topBar);
 
-        /* Bottom: play, time, seek, speed. A floating pill, not a bar: the band
-         * under it belongs to the site's own control bar. */
-        bottomBar = new LinearLayout(context);
-        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
-        bottomBar.setGravity(Gravity.CENTER_VERTICAL);
+        /* Playback controls, floating just under the top pill. The bottom of a
+         * fullscreen video belongs to the site's own bar (YouTube's is a third
+         * of the picture tall), so nothing of ours goes there. */
+        playBar = new LinearLayout(context);
+        playBar.setOrientation(LinearLayout.HORIZONTAL);
+        playBar.setGravity(Gravity.CENTER_VERTICAL);
         int pad = PlayerUi.dp(context, 4);
-        bottomBar.setPadding(pad, pad, pad, pad);
-        bottomBar.setBackground(PlayerUi.rounded(PlayerUi.FLOATING,
+        playBar.setPadding(pad, pad, pad, pad);
+        playBar.setBackground(PlayerUi.rounded(PlayerUi.FLOATING,
             PlayerUi.dp(context, 26), Math.max(1, PlayerUi.dp(context, 0.5f)), 0x1AFFFFFF));
-        bottomBar.setElevation(PlayerUi.dp(context, 8));
+        playBar.setElevation(PlayerUi.dp(context, 8));
         FrameLayout playButton = PlayerUi.iconButton(context, "play", 44, v -> togglePlay());
         playIcon = (PlayerUi.IconView) playButton.getChildAt(0);
-        bottomBar.addView(playButton);
+        playBar.addView(playButton);
 
         timeView = PlayerUi.text(context, 12, PlayerUi.SECONDARY, false);
         timeView.setTypeface(android.graphics.Typeface.MONOSPACE);
@@ -213,7 +215,7 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         timeView.setLayoutParams(new LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT, PlayerUi.dp(context, 44)));
         timeView.setPadding(PlayerUi.dp(context, 6), 0, PlayerUi.dp(context, 6), 0);
-        bottomBar.addView(timeView);
+        playBar.addView(timeView);
 
         seekBar = new SeekBar(context);
         seekBar.setMax(1000);
@@ -224,7 +226,7 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         seekBar.setThumbTintList(android.content.res.ColorStateList.valueOf(PlayerUi.PRIMARY));
         seekBar.setLayoutParams(new LinearLayout.LayoutParams(
             PlayerUi.dp(context, 140), PlayerUi.dp(context, 40)));
-        bottomBar.addView(seekBar);
+        playBar.addView(seekBar);
 
         speedView = PlayerUi.text(context, 12, PlayerUi.PRIMARY, true);
         speedView.setText("1\u00d7");
@@ -234,13 +236,13 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         speedView.setClickable(true);
         speedView.setContentDescription("Playback speed");
         speedView.setOnClickListener(v -> toggleSpeedRow());
-        bottomBar.addView(speedView);
+        playBar.addView(speedView);
 
         LayoutParams bottomParams = new LayoutParams(
             LayoutParams.WRAP_CONTENT, PlayerUi.dp(context, 52));
-        bottomParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-        bottomBar.setLayoutParams(bottomParams);
-        addView(bottomBar);
+        bottomParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        playBar.setLayoutParams(bottomParams);
+        addView(playBar);
 
         speedRow = new LinearLayout(context);
         speedRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -262,7 +264,7 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         }
         LayoutParams speedParams = new LayoutParams(
             LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        speedParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+        speedParams.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         speedRow.setLayoutParams(speedParams);
         addView(speedRow);
 
@@ -296,7 +298,9 @@ public final class FullscreenVideoPlayer extends FrameLayout {
 
         /* Locked: one small unlock target, everything else is deaf. */
         unlockButton = PlayerUi.iconButton(context, "unlock", 44, v -> setLocked(false));
-        unlockButton.setBackground(PlayerUi.rounded(0x99000000, PlayerUi.dp(context, 22)));
+        unlockButton.setBackground(PlayerUi.rounded(0xCC000000, PlayerUi.dp(context, 22),
+            Math.max(1, PlayerUi.dp(context, 0.5f)), 0x4DFFFFFF));
+        unlockButton.setElevation(PlayerUi.dp(context, 8));
         FrameLayout.LayoutParams unlockParams = new FrameLayout.LayoutParams(
             PlayerUi.dp(context, 44), PlayerUi.dp(context, 44));
         unlockParams.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
@@ -309,9 +313,8 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         setOnApplyWindowInsetsListener((view, windowInsets) -> {
             Insets bars = WindowInsetsCompat.toWindowInsetsCompat(windowInsets, view)
                 .getInsets(WindowInsetsCompat.Type.systemBars());
-            if (bars.top != insetTop || bars.bottom != insetBottom) {
+            if (bars.top != insetTop) {
                 insetTop = bars.top;
-                insetBottom = bars.bottom;
                 requestChromeGeometry();
             }
             return windowInsets;
@@ -399,27 +402,21 @@ public final class FullscreenVideoPlayer extends FrameLayout {
     /* ---------------------------------------------------------- geometry --- */
 
     /**
-     * Places the chrome inside the video's own box, never over the band the
-     * site draws its control bar in. Everything is derived from the picture and
-     * the window insets, so no screen gets a hand-tuned offset: the gap under
-     * the pill grows with the picture and shrinks with it.
+     * Stacks the chrome at the top of the video's own box. On a fullscreen watch
+     * page the whole lower area is the site's bar (YouTube's runs from about
+     * two thirds of the height down to the bottom edge), so the only strip that
+     * is reliably free is the top one, measured from the picture and the window
+     * insets rather than from the screen edge.
      */
     private void applyChromeGeometry() {
         if (finished || getWidth() == 0 || getHeight() == 0) return;
         updateContentBox();
+        int gap = PlayerUi.dp(activity, 8);
         int pillHeight = PlayerUi.dp(activity, 52);
-        /* The band the site's own bar draws in: it grows with the picture, with a
-         * floor for a normal phone bar, so ours always clears it. */
-        int band = Math.max(PlayerUi.dp(activity, 56), Math.round(content.height() * 0.12f));
-        int bottom = (getHeight() - content.bottom) + band + insetBottom;
-        /* A window too short for both a site bar and the pill keeps the pill on
-         * screen; the band gives way first, never the picture's own controls. */
-        int top = getHeight() - bottom - pillHeight;
-        int floor = PlayerUi.dp(activity, 8) + insetTop;
-        if (top < floor) bottom = Math.max(0, getHeight() - pillHeight - floor);
-        setMargin(bottomBar, bottom, false);
-        setMargin(speedRow, bottom + pillHeight + PlayerUi.dp(activity, 8), false);
-        setMargin(topBar, content.top + PlayerUi.dp(activity, 10) + insetTop, true);
+        int top = Math.max(content.top, insetTop) + PlayerUi.dp(activity, 10);
+        setMargin(topBar, top, true);
+        setMargin(playBar, top + pillHeight + gap, true);
+        setMargin(speedRow, top + pillHeight * 2 + gap * 2, true);
 
         int seekWidth = Math.max(PlayerUi.dp(activity, 96),
             Math.min(PlayerUi.dp(activity, 200), Math.round(content.width() * 0.3f)));
@@ -549,18 +546,18 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         controlsVisible = visible;
         float alpha = visible ? 1f : 0f;
         topBar.animate().cancel();
-        bottomBar.animate().cancel();
+        playBar.animate().cancel();
         if (visible) {
             topBar.setVisibility(VISIBLE);
-            bottomBar.setVisibility(VISIBLE);
+            playBar.setVisibility(VISIBLE);
         }
         topBar.animate().alpha(alpha).translationY(visible ? 0 : -topBar.getHeight())
             .setDuration(180).withEndAction(() -> {
                 if (!controlsVisible) topBar.setVisibility(INVISIBLE);
             }).start();
-        bottomBar.animate().alpha(alpha).translationY(visible ? 0 : bottomBar.getHeight())
+        playBar.animate().alpha(alpha).translationY(visible ? 0 : -playBar.getHeight())
             .setDuration(180).withEndAction(() -> {
-                if (!controlsVisible) bottomBar.setVisibility(INVISIBLE);
+                if (!controlsVisible) playBar.setVisibility(INVISIBLE);
             }).start();
         if (!visible && speedOpen) setSpeedRowOpen(false);
         if (visible) scheduleAutoHide();
@@ -664,7 +661,7 @@ public final class FullscreenVideoPlayer extends FrameLayout {
                     downX = event.getX();
                     downY = event.getY();
                     gesture = NONE;
-                    tapCandidate = !inside(topBar, event) && !inside(bottomBar, event)
+                    tapCandidate = !inside(topBar, event) && !inside(playBar, event)
                         && !(speedOpen && inside(speedRow, event)) && !inside(hud, event);
                     break;
                 case MotionEvent.ACTION_MOVE:
@@ -698,9 +695,12 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         if (finished) return true;
         if (locked) {
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                return !inside(unlockButton, event);
+                lockedGrab = !inside(unlockButton, event);
+                return lockedGrab;
             }
-            return true;
+            /* Whatever the DOWN decided stands. Stealing the UP as well would
+             * cancel the unlock button's click and leave the player deaf. */
+            return lockedGrab;
         }
         /* Only a drag is taken from the site; taps stay where they landed. */
         if (event.getActionMasked() == MotionEvent.ACTION_MOVE && gesture == NONE) {

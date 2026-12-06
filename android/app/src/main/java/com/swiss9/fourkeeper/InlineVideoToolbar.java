@@ -1,11 +1,14 @@
 package com.swiss9.fourkeeper;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 
@@ -13,10 +16,9 @@ import android.widget.LinearLayout;
  * Layer B: the compact floating toolbar over a page video.
  *
  * <p>Independent of the fullscreen player: it owns its own visibility, its own
- * timers and its own layout, and only reads {@link VideoSession}. It never adds
- * a touch listener of any kind — the WebView receives every gesture outside the
- * three buttons, so YouTube's speed menu, timestamps, captions and seeking are
- * untouched.
+ * timers and its own layout, and only reads {@link VideoSession}. Nothing outside
+ * the pill is touched, so YouTube's speed menu, timestamps, captions and seeking
+ * are untouched; the pill itself can be dragged wherever the thumb rests.
  */
 final class InlineVideoToolbar extends FrameLayout implements VideoSession.Observer {
 
@@ -29,21 +31,36 @@ final class InlineVideoToolbar extends FrameLayout implements VideoSession.Obser
         /** The dashboard is up, so nothing may float over the page. */
         boolean browserBusy();
 
+        /** A fullscreen player is on screen, so a refused request is not a miss. */
+        boolean fullscreenOpen();
+
         void requestPip();
 
         void toastMessage(String message);
     }
 
     private static final long PAUSE_GRACE_MS = 2200;
+    private static final String PREFS = "4k-player";
 
     private final Host host;
     private final LinearLayout pill;
     private final PlayerUi.IconView playIcon;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable hideAfterPause = this::refresh;
+    private final Runnable fullscreenProbe = this::reportFullscreenRefused;
     private boolean visible;
     /** Last moment the page player was seen playing; the pause grace runs off it. */
     private long lastPlayingAt;
+    /* Where the user left the pill, as a fraction of the page area: -1 means
+     * "never moved", so the default corner stays in use. */
+    private float spotX = -1f;
+    private float spotY = -1f;
+    private boolean dragging;
+    private boolean dragMoved;
+    private float downX;
+    private float downY;
+    private float startX;
+    private float startY;
 
     InlineVideoToolbar(Context context, Host host) {
         super(context);
@@ -75,11 +92,17 @@ final class InlineVideoToolbar extends FrameLayout implements VideoSession.Obser
         params.gravity = Gravity.TOP | Gravity.START;
         pill.setLayoutParams(params);
         addView(pill);
+
+        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        spotX = prefs.getFloat("pillX", -1f);
+        spotY = prefs.getFloat("pillY", -1f);
     }
 
     @Override
     public void onSessionChanged(VideoSession session) {
         if (session == null || session.tabId != host.activeTabId()) return;
+        /* The page entered fullscreen after all: no refusal to report. */
+        if (session.pageFullscreen) handler.removeCallbacks(fullscreenProbe);
         apply(session);
     }
 
@@ -120,7 +143,70 @@ final class InlineVideoToolbar extends FrameLayout implements VideoSession.Obser
         place(session, page);
     }
 
+    /* ------------------------------------------------------------ dragging --- */
+
+    /** A drag on the pill moves it instead of pressing a button. */
+    @Override
+    public boolean onInterceptTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            dragging = inside(pill, event);
+            dragMoved = false;
+            downX = event.getX();
+            downY = event.getY();
+            startX = pill.getX();
+            startY = pill.getY();
+            return false;
+        }
+        if (dragging && event.getActionMasked() == MotionEvent.ACTION_MOVE) {
+            if (!dragMoved) {
+                int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                dragMoved = Math.abs(event.getX() - downX) > slop
+                    || Math.abs(event.getY() - downY) > slop;
+            }
+            /* Taking the stream cancels the pending button click. */
+            return dragMoved;
+        }
+        return false;
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_MOVE:
+                pill.setX(limit(event.getX() - downX + startX, getWidth() - pill.getWidth()));
+                pill.setY(limit(event.getY() - downY + startY, getHeight() - pill.getHeight()));
+                return true;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                if (dragMoved) {
+                    saveSpot();
+                    dragMoved = false;
+                }
+                dragging = false;
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private static float limit(float value, float max) {
+        return Math.max(0, Math.min(value, Math.max(0, max)));
+    }
+
+    private void saveSpot() {
+        spotX = limit(pill.getX(), getWidth() - pill.getWidth()) / Math.max(1, getWidth());
+        spotY = limit(pill.getY(), getHeight() - pill.getHeight()) / Math.max(1, getHeight());
+        getContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putFloat("pillX", spotX).putFloat("pillY", spotY).apply();
+    }
+
+    private static boolean inside(View view, MotionEvent event) {
+        return view != null && event.getX() >= view.getX() && event.getX() <= view.getX() + view.getWidth()
+            && event.getY() >= view.getY() && event.getY() <= view.getY() + view.getHeight();
+    }
+
     private void place(VideoSession session, View page) {
+        if (dragMoved) return;
         float scaleX = page.getWidth() / (float) session.pageWidth;
         float scaleY = session.pageHeight > 0
             ? page.getHeight() / (float) session.pageHeight : scaleX;
@@ -128,8 +214,19 @@ final class InlineVideoToolbar extends FrameLayout implements VideoSession.Obser
         int height = pill.getHeight() > 0 ? pill.getHeight() : PlayerUi.dp(getContext(), 44);
         int margin = PlayerUi.dp(getContext(), 10);
 
-        int x = page.getLeft() + Math.round(session.rectLeft * scaleX) + margin;
-        int y = page.getTop() + Math.round(session.rectTop * scaleY) + margin;
+        int x;
+        int y;
+        if (spotX >= 0 && spotY >= 0) {
+            x = page.getLeft() + Math.round(spotX * page.getWidth());
+            y = page.getTop() + Math.round(spotY * page.getHeight());
+        } else {
+            /* Until the user moves it: the video's bottom-right corner, where a
+             * right thumb rests. */
+            x = page.getLeft() + Math.round((session.rectLeft + session.rectWidth) * scaleX)
+                - width - margin;
+            y = page.getTop() + Math.round((session.rectTop + session.rectHeight) * scaleY)
+                - height - margin;
+        }
         /* Never leave the page behind (a video can be wider than the viewport)
          * and never sit under the browser's own chrome. */
         int maxX = page.getLeft() + Math.max(0, page.getWidth() - width - margin);
@@ -169,15 +266,16 @@ final class InlineVideoToolbar extends FrameLayout implements VideoSession.Obser
     private void openFullscreen() {
         final VideoSession session = VideoSession.of(host.activeTabId());
         if (session == null) return;
-        final int tabId = session.tabId;
         session.command("fullscreen");
         /* The page owns fullscreen: if its player refuses, say so instead of
          * leaving a button that looks broken. */
-        handler.postDelayed(() -> {
-            VideoSession now = VideoSession.of(tabId);
-            if (now == null || !now.pageFullscreen) {
-                host.toastMessage("This page does not allow fullscreen.");
-            }
-        }, 1400);
+        handler.removeCallbacks(fullscreenProbe);
+        handler.postDelayed(fullscreenProbe, 1400);
+    }
+
+    private void reportFullscreenRefused() {
+        VideoSession session = VideoSession.of(host.activeTabId());
+        boolean opened = host.fullscreenOpen() || (session != null && session.pageFullscreen);
+        if (!opened) host.toastMessage("This page does not allow fullscreen.");
     }
 }

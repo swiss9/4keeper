@@ -67,7 +67,9 @@
         playing: !!video && !video.paused && !video.ended,
         ended: !!video && video.ended,
         muted: !!video && !!video.muted,
-        fullscreen: !!fullscreenElement(),
+        /* Video-element fullscreen (webkitEnterFullscreen) leaves
+         * document.fullscreenElement null, so the video owns that flag. */
+        fullscreen: !!fullscreenElement() || !!(video && video.webkitDisplayingFullscreen),
         title: title(),
         pos: video ? Math.round(video.currentTime * 1000) : 0,
         dur: video && isFinite(video.duration) ? Math.round(video.duration * 1000) : 0,

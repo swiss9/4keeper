@@ -590,7 +590,67 @@
       syncFab();
     }
 
-    fab.onclick = openSheet;
+    /* The button stays where the thumb left it, stored as a fraction of the
+     * screen so a rotation or a resize cannot strand it off-screen. */
+    var fabMoved = false;
+    var fabDrag = null;
+    try {
+      var fabSaved = JSON.parse(localStorage.getItem('4k.fab') || 'null');
+      if (fabSaved && isFinite(fabSaved.x) && isFinite(fabSaved.y)) {
+        fab.style.left = (fabSaved.x * 100) + '%';
+        fab.style.top = (fabSaved.y * 100) + '%';
+        fab.style.right = 'auto';
+        fab.style.bottom = 'auto';
+      }
+    } catch (e) {
+    }
+    fab.style.touchAction = 'none';
+    fab.onpointerdown = function (event) {
+      var box = fab.getBoundingClientRect();
+      fabDrag = { x: event.clientX, y: event.clientY, left: box.left, top: box.top };
+      fabMoved = false;
+      try {
+        fab.setPointerCapture(event.pointerId);
+      } catch (e) {
+      }
+    };
+    fab.onpointermove = function (event) {
+      if (!fabDrag) return;
+      var dx = event.clientX - fabDrag.x;
+      var dy = event.clientY - fabDrag.y;
+      if (!fabMoved && Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+      fabMoved = true;
+      var box = fab.getBoundingClientRect();
+      var left = Math.max(0, Math.min(fabDrag.left + dx, window.innerWidth - box.width));
+      var top = Math.max(0, Math.min(fabDrag.top + dy, window.innerHeight - box.height));
+      fab.style.left = left + 'px';
+      fab.style.top = top + 'px';
+      fab.style.right = 'auto';
+      fab.style.bottom = 'auto';
+    };
+    fab.onpointerup = fab.onpointercancel = function () {
+      if (!fabDrag) return;
+      fabDrag = null;
+      if (!fabMoved) return;
+      var box = fab.getBoundingClientRect();
+      try {
+        localStorage.setItem('4k.fab', JSON.stringify({
+          x: box.left / Math.max(1, window.innerWidth),
+          y: box.top / Math.max(1, window.innerHeight)
+        }));
+      } catch (e) {
+      }
+      setTimeout(function () { fabMoved = false; }, 350);
+    };
+
+    fab.onclick = function () {
+      /* A drag that ends on the button is a move, not a tap. */
+      if (fabMoved) {
+        fabMoved = false;
+        return;
+      }
+      openSheet();
+    };
     scrim.onclick = closeSheet;
     close.onclick = closeSheet;
 

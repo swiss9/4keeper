@@ -582,16 +582,30 @@ public class EmbeddedWebViewPlugin extends Plugin {
         return plugin == null ? -1 : plugin.activeTabId;
     }
 
-    /** PiP shows the page, never the dashboard: the tab WebView is all the small
-     * window can usefully hold, and the shell is restored on the way out. */
+    /** PiP shows the page alone: the shell (address bar, tabs, nav) is unusable
+     * in a small window and its margins would leave the video a stamp. */
     static void setPipMode(boolean inPip) {
         EmbeddedWebViewPlugin plugin = instance;
         Activity activity = plugin == null ? null : plugin.getActivity();
         if (activity == null) return;
         activity.runOnUiThread(() -> {
+            plugin.applyPipLayout(inPip);
             if (inPip) plugin.bringPageToFront();
             else if (plugin.uiOverlayActive) plugin.bringOverlayToFront();
         });
+    }
+
+    private void applyPipLayout(boolean inPip) {
+        View shell = capacitorContainer();
+        if (shell != null) shell.setVisibility(inPip ? View.GONE : View.VISIBLE);
+        for (Tab tab : tabs.values()) {
+            tab.view.setLayoutParams(inPip
+                ? new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT)
+                : boundsParams());
+        }
+        if (toolbar != null) toolbar.setVisibility(inPip ? View.GONE : View.VISIBLE);
+        if (inPip) applyActiveVisibility();
     }
 
     private int nextTabId = 1;
@@ -922,6 +936,11 @@ public class EmbeddedWebViewPlugin extends Plugin {
             @Override
             public boolean browserBusy() {
                 return uiOverlayActive || !browserVisible;
+            }
+
+            @Override
+            public boolean fullscreenOpen() {
+                return FullscreenVideoPlayer.isOpen();
             }
 
             @Override

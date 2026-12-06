@@ -18,7 +18,6 @@ import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.media.AudioManager;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
@@ -38,7 +37,6 @@ import android.util.TypedValue;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.RenderProcessGoneDetail;
@@ -1248,46 +1246,16 @@ public class EmbeddedWebViewPlugin extends Plugin {
             playYtdlpPage(url);
         }
 
-        /* A gesture counts only while this app's window is in front. A page
-         * left in the background must never move the phone's volume or screen. */
-        private boolean windowFocused() {
-            return MainActivity.windowFocused;
-        }
-
-        /* Left half of the player gesture: 0..1, or -1 to hand brightness back
-         * to the system setting. */
+        /* Would the filter block this URL? The page asks before it hides a slot
+         * left empty by a blocked frame. */
         @JavascriptInterface
-        public void setBrightness(float value, String token) {
-            if (!secretToken.equals(token)) return;
-            if (!windowFocused()) return;
-            Activity activity = getActivity();
-            if (activity == null) return;
-            final float level = value < 0 ? -1f : Math.max(0.02f, Math.min(1f, value));
-            activity.runOnUiThread(() -> {
-                try {
-                    WindowManager.LayoutParams params = activity.getWindow().getAttributes();
-                    params.screenBrightness = level;
-                    activity.getWindow().setAttributes(params);
-                } catch (Exception error) {
-                    Log.w(TAG, "Could not set brightness", error);
-                }
-            });
-        }
-
-        /* Right half of the gesture. A swipe yields an absolute level, so the
-         * stream index is set directly instead of nudging a relative delta. */
-        @JavascriptInterface
-        public void setVolume(float value, String token) {
-            if (!secretToken.equals(token)) return;
-            if (!windowFocused()) return;
+        public boolean isBlockedUrl(String url, String token) {
+            if (!secretToken.equals(token) || url == null || url.isEmpty()) return false;
             try {
-                AudioManager audio = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
-                if (audio == null) return;
-                int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-                int level = Math.round(Math.max(0f, Math.min(1f, value)) * max);
-                audio.setStreamVolume(AudioManager.STREAM_MUSIC, level, 0);
+                return blocksRequest(url, hostOf(url), false, pageHost(tabId));
             } catch (Exception error) {
-                Log.w(TAG, "Could not set volume", error);
+                Log.w(TAG, "Filter lookup failed for " + url, error);
+                return false;
             }
         }
 
@@ -1316,30 +1284,6 @@ public class EmbeddedWebViewPlugin extends Plugin {
             if (!secretToken.equals(token)) return;
             MainActivity.webVideoWidth = (int) width;
             MainActivity.webVideoHeight = (int) height;
-        }
-
-        /* Gesture start point: the page asks where the level is now, so a swipe
-         * adjusts from it instead of jumping to the middle. */
-        @JavascriptInterface
-        public float mediaLevel(String kind, String token) {
-            if (!secretToken.equals(token)) return -1f;
-            try {
-                if ("volume".equals(kind)) {
-                    AudioManager audio = (AudioManager) getContext().getSystemService(Context.AUDIO_SERVICE);
-                    if (audio == null) return -1f;
-                    int max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-                    return max <= 0 ? -1f : audio.getStreamVolume(AudioManager.STREAM_MUSIC) / (float) max;
-                }
-                Activity activity = getActivity();
-                if (activity == null) return -1f;
-                /* -1 means the window follows the system setting, which the page
-                 * cannot read; the middle is the honest starting point. */
-                float value = activity.getWindow().getAttributes().screenBrightness;
-                return value < 0 ? 0.5f : value;
-            } catch (Exception error) {
-                Log.w(TAG, "Could not read the media level", error);
-                return -1f;
-            }
         }
 
         @JavascriptInterface

@@ -78,6 +78,8 @@ public class MediaPlaybackService extends Service {
     private volatile boolean webPlaying;
     private volatile long lastNotifySecond;
 
+    private volatile boolean foregrounded;
+
     /* The one live service, so the page bridge can push progress without a bind. */
     private static volatile MediaPlaybackService current;
 
@@ -214,6 +216,14 @@ public class MediaPlaybackService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
+        /* A toggle, stop or end can be the first command a startForegroundService()
+         * delivers. Returning without startForeground() is what lets Android kill
+         * the app later with ForegroundServiceDidNotStartInTimeException, so
+         * satisfy that contract before acting on them. */
+        if (!foregrounded && (ACTION_WEB_TOGGLE.equals(action) || ACTION_WEB_END.equals(action)
+            || ACTION_STOP.equals(action))) {
+            goForeground();
+        }
         if (ACTION_WEB_START.equals(action)) {
             /* No player and no media item to prepare, so the notification is the
              * only thing the 5s foreground deadline waits for. */
@@ -345,6 +355,7 @@ public class MediaPlaybackService extends Service {
     }
 
     private void stopForegroundNow() {
+        foregrounded = false;
         try {
             stopForeground(STOP_FOREGROUND_REMOVE);
         } catch (Exception e) {
@@ -353,7 +364,16 @@ public class MediaPlaybackService extends Service {
     }
 
     private void goForeground() {
-        Notification notification = buildNotification();
+        if (postForeground(buildNotificationSafe())) return;
+        /* The styled notification was refused: a plain one still satisfies the
+         * foreground contract, and missing it kills the whole app later. */
+        if (postForeground(plainNotification())) return;
+        new Handler(Looper.getMainLooper()).post(() ->
+            Toast.makeText(getApplicationContext(),
+                "Background audio failed to start.", Toast.LENGTH_LONG).show());
+    }
+
+    private boolean postForeground(Notification notification) {
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIFICATION_ID, notification,
@@ -361,17 +381,37 @@ public class MediaPlaybackService extends Service {
             } else {
                 startForeground(NOTIFICATION_ID, notification);
             }
-        } catch (Exception e) {
+            foregrounded = true;
+            return true;
+        } catch (Exception error) {
             /* Denied POST_NOTIFICATIONS on 13+, or a background start: the
              * service then cannot stay alive and the audio dies with the app. */
-            Log.e(TAG, "Foreground Failed", e);
-            new Handler(Looper.getMainLooper()).post(() ->
-                Toast.makeText(getApplicationContext(),
-                    "Background audio failed to start.", Toast.LENGTH_LONG).show());
+            foregrounded = false;
+            Log.e(TAG, "Foreground Failed", error);
+            return false;
         }
     }
 
-    private Notification buildNotification() {
+    private Notification buildNotificationSafe() {
+        try {
+            return buildNotification();
+        } catch (Exception error) {
+            Log.e(TAG, "Could not build the playback notification", error);
+            return plainNotification();
+        }
+    }
+
+    private Notification plainNotification() {
+        ensureChannel();
+        return new NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle("4Keeper")
+            .setContentText("Playback")
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build();
+    }
+
+    private void ensureChannel() {
         NotificationManager manager = getSystemService(NotificationManager.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager != null) {
             NotificationChannel channel = new NotificationChannel(
@@ -385,6 +425,10 @@ public class MediaPlaybackService extends Service {
                 Log.w(TAG, "Notification channel " + CHANNEL_ID + " is blocked in system settings");
             }
         }
+    }
+
+    private Notification buildNotification() {
+        ensureChannel();
         String title;
         String text;
         if (webMode) {

@@ -186,6 +186,16 @@
     overlay.appendChild(hud);
     overlay.appendChild(pill);
 
+    /* The brightness drag dims the player, not the phone: a window-level
+     * brightness change darkened the whole app, and the system volume change
+     * took every other app's sound with it. */
+    var dim = d.createElement('div');
+    dim.style.cssText = 'position:absolute;inset:0;background:#000;opacity:0;'
+      + 'pointer-events:none;transition:opacity .1s linear';
+    overlay.insertBefore(dim, overlay.firstChild);
+    /* Player brightness, 1 = untouched. Only this tab can change it. */
+    var dimLevel = 1;
+
     var lastReported = null;
     /* The page's own player is the source of truth: PiP entry, the background
      * notification and the media session all follow this one flag. */
@@ -400,7 +410,7 @@
         left: left,
         height: Math.max(200, box.height),
         fired: false,
-        level: mediaLevel(left ? 'brightness' : 'volume')
+        level: left ? dimLevel : (typeof video.volume === 'number' ? video.volume : 1)
       };
     }
 
@@ -417,10 +427,11 @@
       var level = gesture.level - delta / gesture.height;
       level = Math.max(0, Math.min(1, level));
       if (gesture.left) {
-        window.FourKeeperHost.setBrightness(level, tk);
+        dimLevel = level;
+        dim.style.opacity = String((1 - level) * 0.75);
         showHud('Brightness', level);
       } else {
-        window.FourKeeperHost.setVolume(level, tk);
+        setVideoVolume(level);
         showHud('Volume', level);
       }
     }
@@ -442,12 +453,89 @@
       if (!on) gesture = null;
     }
 
-    function mediaLevel(kind) {
-      try {
-        var value = window.FourKeeperHost.mediaLevel(kind, tk);
-        return typeof value === 'number' && value >= 0 ? value : 0.5;
-      } catch (e) {
-        return 0.5;
+    /* The page's own element, so a video playing in another app keeps its
+     * volume. STREAM_MUSIC is global and was moving that too. */
+    function setVideoVolume(level) {
+      var video = biggestVideo();
+      if (!video) return;
+      video.muted = level <= 0.01;
+      video.volume = Math.max(0, Math.min(1, level));
+    }
+
+    /* An in-stream ad is a second video the network layer cannot block: the
+     * player swaps its own source. Its Skip control is real page UI, so click
+     * it the moment it is clickable. Only the points where players put that
+     * control are probed, inside the player we already watch. */
+    var skipped = [];
+    function skipAd() {
+      var video = biggestVideo();
+      if (!video || video.paused) return;
+      var box = video.getBoundingClientRect();
+      var points = [
+        [box.right - 56, box.bottom - 72],
+        [box.right - 56, box.bottom - 132],
+        [box.right - 56, box.top + 48]
+      ];
+      for (var i = 0; i < points.length; i++) {
+        var stack = d.elementsFromPoint(points[i][0], points[i][1]) || [];
+        for (var j = 0; j < stack.length && j < 6; j++) {
+          var node = stack[j];
+          if (skipped.indexOf(node) >= 0) continue;
+          var text = ((node.textContent || '') + ' '
+            + (node.getAttribute('aria-label') || '')).trim();
+          if (text.length > 30 || !/skip/i.test(text)) continue;
+          skipped.push(node);
+          try {
+            node.click();
+          } catch (e) {
+          }
+          return;
+        }
+      }
+    }
+
+    /* A blocked ad leaves the slot that reserved its space: a big, near-empty
+     * box with nothing but the site's own "Remove Ads" label. Hiding only the
+     * frame leaves the hole, so hide the empty box around it too. */
+    function hostOf(src) {
+      var match = /^(?:[a-z]+:)?\/\/([^\/:?#]+)/i.exec(src || '');
+      return match ? match[1].toLowerCase() : '';
+    }
+    function plateau(node) {
+      var box = node.getBoundingClientRect();
+      if (box.height < 90 || box.width < 100) return false;
+      if (node.querySelector('video,canvas,audio,input,article')) return false;
+      var media = node.querySelectorAll('img,iframe');
+      for (var i = 0; i < media.length; i++) {
+        if (!media[i].__4kGone && media[i].offsetHeight >= 40) return false;
+      }
+      return (node.textContent || '').trim().length < 40;
+    }
+
+    function dropAdSlots() {
+      var nodes = d.querySelectorAll('iframe,ins,img');
+      for (var i = 0; i < nodes.length; i++) {
+        var node = nodes[i];
+        if (node.__4kGone) continue;
+        /* A creative that the filter refused is complete with no pixels. */
+        if (node.tagName === 'IMG' && (!node.complete || node.naturalWidth > 0)) continue;
+        /* .src is resolved, so a relative frame URL still gets a host. */
+        var src = node.src || node.getAttribute('src') || '';
+        if (!hostOf(src)) continue;
+        var blocked = false;
+        try {
+          blocked = !!window.FourKeeperHost.isBlockedUrl(src, tk);
+        } catch (e) {
+        }
+        if (!blocked) continue;
+        node.__4kGone = true;
+        node.style.setProperty('display', 'none', 'important');
+        var parent = node.parentElement;
+        for (var hop = 0; hop < 4 && parent && parent !== d.body; hop++) {
+          if (!plateau(parent)) break;
+          parent.style.setProperty('display', 'none', 'important');
+          parent = parent.parentElement;
+        }
       }
     }
 
@@ -901,8 +989,10 @@
     }
 
     var lastHref = location.href;
+    var tick = 0;
     setInterval(function () {
       try {
+        tick++;
         if (!host.isConnected && (d.body || d.documentElement)) {
           (d.body || d.documentElement).appendChild(host);
         }
@@ -911,6 +1001,8 @@
         reportProgress();
         reportSize(video);
         recoverStall(video);
+        if (tick % 2 === 0) skipAd();
+        if (tick % 3 === 0) dropAdSlots();
         if (location.href !== lastHref) {
           lastHref = location.href;
           /* The new page has its own media. YouTube swaps pages without a load,

@@ -84,7 +84,17 @@
       };
     }
 
+    var lastReportAt = 0;
+
+    /* Scroll fires per frame; the native side only needs the new rect a few
+     * times a second, and every call crosses the JS bridge. */
+    function reportSoon() {
+      if (Date.now() - lastReportAt < 100) return;
+      report();
+    }
+
     function report() {
+      lastReportAt = Date.now();
       var next = state();
       try {
         host().session(JSON.stringify(next), tk);
@@ -104,32 +114,34 @@
       if (video) video.pause();
     }
 
-    function enterFullscreen() {
-      var video = biggestVideo();
-      var target = video || d.querySelector('video');
-      if (!target) return;
-      var element = target;
-      /* Some players only expose fullscreen on their own wrapper, and Safari's
-       * webkit prefix still exists on a few embedded players. */
+    function requestFullscreen(element) {
       try {
+        if (!element) return false;
         if (element.requestFullscreen) {
           var result = element.requestFullscreen({ navigationUI: 'hide' });
           if (result && result.catch) {
             result.catch(function () {
-              try {
-                var parent = element.parentElement || element;
-                if (parent.requestFullscreen) parent.requestFullscreen({ navigationUI: 'hide' });
-              } catch (e) {
-              }
+              /* Some players only expose fullscreen on their wrapper. */
+              requestFullscreen(element.parentElement);
             });
           }
-        } else if (element.webkitEnterFullscreen) {
+          return true;
+        }
+        if (element.webkitEnterFullscreen) {
           element.webkitEnterFullscreen();
-        } else if (d.documentElement.requestFullscreen) {
-          d.documentElement.requestFullscreen();
+          return true;
         }
       } catch (e) {
       }
+      return false;
+    }
+
+    function enterFullscreen() {
+      var video = biggestVideo() || d.querySelector('video');
+      if (!video) return;
+      if (requestFullscreen(video)) return;
+      if (requestFullscreen(video.parentElement)) return;
+      requestFullscreen(d.documentElement);
     }
 
     function exitFullscreen() {
@@ -196,8 +208,8 @@
     d.addEventListener('volumechange', report, true);
     d.addEventListener('fullscreenchange', report, true);
     d.addEventListener('webkitfullscreenchange', report, true);
-    window.addEventListener('resize', report);
-    window.addEventListener('scroll', report, { passive: true, capture: true });
+    window.addEventListener('resize', reportSoon);
+    window.addEventListener('scroll', reportSoon, { passive: true, capture: true });
 
     /* Twice a second keeps the times and the rect honest without a page-side
      * animation loop; the native side only reacts to real changes. */

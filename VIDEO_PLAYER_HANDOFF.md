@@ -5,434 +5,389 @@ separate AI sessions. Verify every claim here against the repository before rely
 
 | | |
 |---|---|
-| Part | 1 of 3 — analysis and design only |
+| Part | 2 of 3 — implementation of layers A, B and C (page mode) |
 | Session date | 2026-12-06 |
-| Branch | `main` |
-| Last commit at session start | `aa99f43` "Gestures work in the page again: rest the finger, then drag" |
-| Working tree at session start | clean (`git status --porcelain` empty) |
-| Source changes this session | **none** (Part 1 is analysis-only by instruction) |
-| Build run this session | **none — no source changed.** See "Build verification" |
-| Files added this session | `VIDEO_PLAYER_HANDOFF.md` only (commit `5bc7ec6`) |
-| Push state | not pushed; CI not triggered by this session |
+| Branch | `video-player-overhaul` → merged to `main` at the end of this session |
+| Commits this session | `c9b9cc9` (A + B + C implementation), plus the follow-up commit holding the session-agent fixes and this file (recorded in §13) |
+| Source changes this session | 5 files added, 3 modified, 0 removed (see §7) |
+| Build run this session | **GitHub Actions `Build Android APK`, run `47671250420` on `c9b9cc9`: SUCCESS** (`./gradlew assembleDebug`, 2m40s). Local Gradle cannot run on this phone — see §10 |
+| Tests performed | 4: javac type-check of the new native classes, 26-check headless browser test of the page agent, 7-check sniffer smoke test, CI APK build. All green — see §11 |
+| Uncommitted at end of session | none (everything below is committed) |
+
+> **Part 1 (analysis-only) is superseded where it proposed APIs.** Its root-cause analysis in §5
+> is still accurate and worth reading; its proposed field list differed slightly from what was
+> built. This document describes **what is actually in the tree now**, not what was planned.
 
 ---
 
-## 1. Project objective
+## 1. Objective and status at a glance
 
-Replace 4Keeper's three unrelated video surfaces with one coherent, Quetta-inspired player
-split into three independent layers:
+Replace 4Keeper's three unrelated video surfaces with one coherent, Quetta-inspired player split
+into three independent layers.
 
-- **A. Video detection + shared playback session** (native state, page-side agent)
-- **B. InlineVideoToolbar** (compact floating browser-level toolbar over a playing page video)
-- **C. FullscreenVideoPlayer** (dedicated native playback UI, the only place custom gestures exist)
+| Layer | Status | Where |
+|---|---|---|
+| A. Video detection + shared session | **Implemented** | `assets/4k-session.js`, `VideoSession.java` |
+| B. InlineVideoToolbar | **Implemented** | `InlineVideoToolbar.java`, hosted by `EmbeddedWebViewPlugin` |
+| C. FullscreenVideoPlayer | **Implemented for the site's own fullscreen (`MODE_PAGE`)**. **No `MODE_NATIVE`** (see §8) | `FullscreenVideoPlayer.java` |
+| In-page overlay + gestures in `4k-sniffer.js` | **Removed** | — |
+| External player intents | **Already existed, untouched** (`startViewIntent` → `Intent.createChooser("Open with")`, `EmbeddedWebViewPlugin.java:3615`) | — |
 
-Visual system: background `#09090b`, primary `#ffffff`, secondary `#a1a1aa`, surfaces `#18181b`,
-minimal and premium, no gratuitous gradients, no oversized pill cards.
-
-### Explicitly out of scope (do not build)
-
-- Offline video library, local media indexing, downloaded-video management, local playback
-  database. VLC / MX Player handle offline files. 4Keeper keeps *downloading* (already shipped),
-  not *library management*.
+Visual system used by both native layers: background `#09090b`, primary `#ffffff`, secondary
+`#a1a1aa`, surfaces `#18181b`, floating surfaces `0xE618181B`, hairline borders `0x1AFFFFFF`.
 
 ---
 
 ## 2. Repository facts you need first
 
-- Shell UI: `www/` (`app.js` 6727 lines, `index.html` 742, `styles.css` 4667). Capacitor copies it
-  to `android/app/src/main/assets/public/` via `npx cap sync android` — that folder is generated
-  and **gitignored**. Edit `www/`, never the copy.
-- All native UI in this project is **programmatic** (no XML layouts except
-  `res/layout/activity_main.xml` from the Capacitor template). Do not introduce layout XML.
-- Colors are literal (`#09090b`, `#fafafa`) inside Java strings — there is no token file yet.
-- `minSdk 24`, `compileSdk/targetSdk 36`, Java 17 source level, AGP via `android/gradlew`.
-- Media libraries already present: `media3-exoplayer/-hls/-dash/-ui/-session/-transformer 1.4.1`,
-  `androidx.media:media 1.7.0`, OkHttp 4.12, youtubedl-android 0.17.2, NewPipeExtractor 0.27.1.
-  **No new dependency is needed for this overhaul.**
-- Debug entry points available: Settings → Player → "Test Native Player" calls
-  `EmbeddedWebViewPlugin.testNativePlayer`.
-- Page-side test harness: `.harness/tmp/sniff/index.html` + `4k-sniffer.js` copy, served over
-  `python3 -m http.server 8792` (gitignored, not committed). It stubs `window.FourKeeperHost` with a
-  Proxy and asserts via DOM log. **Extend this harness in Part 2/3 instead of building a new one.**
+- Shell UI: `www/` (`app.js`, `index.html`, `styles.css`). Capacitor copies it to
+  `android/app/src/main/assets/public/` — generated, **gitignored**. Edit `www/`, never the copy.
+- All native UI in this project is **programmatic** (no layout XML except the Capacitor template).
+- Colors are literal ints (`PlayerUi.java` now holds the player palette; the rest of the app still
+  uses literals inside Java strings).
+- `minSdk 24`, `compileSdk/targetSdk 36`, Java 17 source level, AGP 8.13, Gradle 8.14.3 wrapper.
+- Media libraries already present: media3 1.4.1 (`-exoplayer/-hls/-dash/-ui/-session/-transformer`),
+  `androidx.media 1.7.0`, OkHttp 4.12, youtubedl-android 0.17.2, NewPipeExtractor 0.27.1,
+  androidx.webkit 1.14, androidx.activity 1.11, androidx.core 1.17. **No dependency was added.**
+- `androidx.activity.ComponentActivity` is available through `BridgeActivity`; `MainActivity`
+  absorbs `orientation|keyboardHidden|…|screenSize|…` in the manifest, so config changes never
+  recreate it.
 
 ---
 
-## 3. Architecture as it exists today (verified)
+## 3. Part 1 findings (verified again this session, kept for context)
 
-There are **three independent player surfaces** with no shared state.
+The old design had three unconnected surfaces: the page-side overlay in `4k-sniffer.js`, the
+decor-view hack in `TabChromeClient.onShowCustomView`, and `VideoPlayerActivity` (ExoPlayer for
+direct URLs). Root causes, all re-verified in the tree before the rewrite:
 
-### 3.1 In-page overlay (page JS, shadow DOM) — `assets/4k-sniffer.js`
-
-Injected per page load by `TabClient.onPageFinished` (`EmbeddedWebViewPlugin.java:2041-2045`) and
-re-injected when the sniffer is switched back on (`:2912`), guarded by `window.__4kSniffer`.
-Contains, in one 1083-line file:
-
-- the media **download sheet** (`render()`, `ytdlpBlock()`, rows, FAB) — this part works and stays;
-- an **overlay player**: `#4k-overlay` div (`:108-194`) with a black `dim` layer for "brightness",
-  a `#4k-pill` bar with Play/Pause + PiP (`:161-167`), a centre HUD (`:169-183`);
-- **gestures**: document capture-phase `touchstart/touchmove/touchend` (`:402-507`);
-- **automations**: `skipAd()` every 2nd second (`:523-548`), `dropAdSlots()` every 3rd (`:568-593`),
-  `recoverStall()` (`:1023`), a 1 s `setInterval` that re-appends the host and re-renders on SPA nav
-  (`:1046-1070`);
-- state fan-out to native: `videoState`, `mediaProgress`, `videoSize` (`:201-236`).
-
-Video selection heuristics all live in the page: `biggestVideo()` (`:304`), `visibleBox()` (`:283`,
-requires ≥50 % viewport width), `fullscreen()` (`:297`, geometric guess), `watching()` (`:320`).
-
-### 3.2 The site's own fullscreen view
-
-`TabChromeClient.onShowCustomView` (`EmbeddedWebViewPlugin.java:2216-2249`) adds the WebView's custom
-view straight to the **activity decor view** (`MATCH_PARENT`) and sets
-`SYSTEM_UI_FLAG_FULLSCREEN | HIDE_NAVIGATION | IMMERSIVE_STICKY` on that decor view.
-`onHideCustomView` (`:2252-2266`) removes it and restores `SYSTEM_UI_FLAG_VISIBLE`.
-No orientation is requested, no insets are handled, and nothing else in the app can exit this state.
-
-### 3.3 Native ExoPlayer activity — `VideoPlayerActivity.java` (581 lines)
-
-Opened by `openPlayer()` (`:1352`) with a **direct stream URL** only. Binds `MediaPlaybackService`,
-attaches `PlayerView`, draws its own text-glyph controls (play/pause, seek bar, two labels), has its
-own brightness (window `screenBrightness`) and volume (`AudioManager.STREAM_MUSIC`) drags
-(`:332-385`), auto-hide after 3.5 s, and PiP (`:495-537`).
-
-### 3.4 Shared state that exists today
-
-| Signal | Producer | Consumer |
-|---|---|---|
-| `MainActivity.webVideoPlaying` (static) | sniffer `videoState()` | PiP on leave |
-| `MainActivity.webVideoWidth/Height` | sniffer `videoSize()` | `pipRatio()` |
-| `openPlayer()` intent | sniffer Download/Play | `VideoPlayerActivity` |
-| `pageGestureActive` (plugin instance field) | sniffer `gestureActive()` | `PullToRefreshListener` |
-
-There is no session object. Playback truth lives in the page; everything else is a one-way push.
+1. **Gestures were page JavaScript**, registered `passive` in the capture phase and never
+   cancelled. The site therefore saw `touchstart` … no `touchend` (an open touch), which made
+   YouTube's player arm its tap detector and treat the next tap as a double tap → speed/seek
+   disruption. This is unfixable from page JS; it needs native touch handling.
+2. **The pill physically covered the site's bottom control bar** whenever the player reached the
+   bottom of the screen (i.e. almost always), including YouTube's gear and fullscreen button.
+3. **Fullscreen was not controlled by 4Keeper**: the site's custom view was dumped on the decor
+   view with legacy `SYSTEM_UI_FLAG_*`, no orientation handling, no Back handling, nothing to
+   restore the window afterwards.
+4. **One shared `pageGestureActive` field** across all tabs, so a drag in tab A suppressed
+   pull-to-refresh in tab B.
+5. **Duplicated behaviour** between page overlay and `VideoPlayerActivity` (brightness, volume,
+   auto-hide, HUD), with different semantics.
+6. Non-causes confirmed: `skipAd()` only clicks ≤30-char "skip"-labelled nodes; `openPlayer` no
+   longer substitutes a demo URL; `guessFileName` no longer returns "unknown".
 
 ---
 
-## 4. Root causes of the reported bugs
-
-### 4.1 Gestures reach the website's own controls
-
-**Cause:** the gestures are *page JavaScript*, not native touch handling. Consequences are structural:
-
-1. `touchstart` is registered `passive: true` (`4k-sniffer.js:502`) and is **never cancelled**, so the
-   site receives a real `touchstart` before 4Keeper decides anything.
-2. `touchend` is suppressed only when the drag had already fired (`:487-494`). The site therefore sees
-   `touchstart` … (nothing) … and no `touchend`, i.e. an **open touch**. YouTube's player arms its tap
-   detector on `touchstart`; the next tap on the same element is read as a **double tap** → 2× speed or
-   a seek. This is the direct cause of "playback speed selection gets disrupted" and
-   "timestamp and seeking interactions get interrupted".
-3. `long`/`press` gating is a JS timer (`holdTimer`, `:430`): it races the site's own gesture timers and
-   the browser's scroll slop, which is why detection is inconsistent on real devices.
-
-### 4.2 The pill physically covers the site's control bar
-
-`placePlay()` (`:334-354`) positions the pill with
-`top = (r.bottom + 56 <= innerHeight) ? h + 8 : h - 56`.
-When the video reaches the bottom of the screen — which is the normal case on YouTube, X and most
-players in a full-width WebView — the pill is drawn **inside the video's bottom 56 px**, at
-`right: 10px`. That is exactly where YouTube puts the **gear (speed) and fullscreen buttons**, and
-where most players place the right end of the progress bar. Taps and drags land on our bar instead of
-the page's. `onGestureStart` then deliberately ignores touches inside the pill (`:413-415`), so the
-drag falls through to the site's seek bar.
-
-This single geometric defect explains a large share of the "gesture" and "seeking" complaints, and it
-is unfixable by tuning: a DOM element cannot be kept out of the page's control bar in general.
-
-### 4.3 "Fullscreen" is not controlled by 4Keeper
-
-- Nothing in the app calls `setRequestedOrientation` (verified: no matches in `java/`, manifest, or
-  `www/app.js`). `MainActivity` declares no `screenOrientation` and absorbs `orientation|screenSize`
-  in `configChanges`, so the shell follows the sensor while Capacitor's WebView keeps its own layout.
-  Landscape therefore depends entirely on the site, and orientation changes are never handled
-  deliberately.
-- Our own pill has **no fullscreen button** (`:161-167` — Play and PiP only), so the user must use the
-  site's button, i.e. the very control our gesture layer fights.
-- `onShowCustomView` attaches to the decor view with legacy `SYSTEM_UI_FLAG_*`. Deprecated flags are
-  not restored after an inset/keyboard change, and `onHideCustomView` fires only when the *page*
-  exits. Hardware Back is not intercepted while a custom view is up, so Back can leave the app with
-  the custom view still attached (black screen / stuck immersive). *(Code-verified; not reproduced on
-  a device in this session.)*
-
-### 4.4 Gesture detection is inconsistent by construction
-
-- Gestures are bound only from `placePlay()` / unbound by `asleep()` (`:351`, `:371`), and `placePlay`
-  runs from a **1 s** `setInterval` plus `scroll`/`resize`/`focus`. After a video starts there is up to
-  a second where dragging does nothing.
-- `biggestVideo()` scans `document.querySelectorAll('video')` of the **top document only**. Players in
-  an iframe or a closed shadow root are invisible → no overlay, no gestures. (`dropAdSlots` handles
-  open nodes only, too.)
-- `onGestureStart` returns early when `overlay.style.display !== 'block'` (`:404`), so any placement
-  failure silently disables gestures.
-- `pageGestureActive` is one field on the **shared plugin instance** (`:616`), set by whichever tab's
-  page claimed a drag — a drag in tab A suppresses pull-to-refresh in tab B.
-
-### 4.5 The three surfaces duplicate the same behaviour
-
-Brightness and volume are implemented **twice with different semantics**: page-side dims the video rect
-and sets `video.volume` on one element (correct, done in `7b1063b`); `VideoPlayerActivity` still dims
-the whole window and moves `STREAM_MUSIC` (`:369-385`), i.e. it changes other apps' audio. Controls,
-auto-hide, HUD and PiP are implemented twice as well (sniffer pill + native activity) and share nothing.
-
-### 4.6 Verified non-cause (do not "fix" these)
-
-- `skipAd()` cannot hit a speed menu: it only clicks nodes whose text/aria-label matches `/skip/i` and
-  is ≤30 chars (`:537-539`). It is a secondary risk at 3 fixed player-corner points, not the reported bug.
-- `openPlayer` no longer substitutes a demo URL and `guessFileName` no longer produces "unknown".
-- `VideoPlayerActivity`'s deprecated `onBackPressed` override is fine (system back, `targetSdk 36`,
-  no predictive-back handler registered in that activity).
-
----
-
-## 5. Proposed architecture
+## 4. Architecture as built
 
 One rule: **native owns touch, layout and lifecycle; the page only reports and obeys.**
 
-### A. Video detection + shared session
-
-`VideoSession` (new, one per tab, held by a static registry) is the *only* shared state:
-
 ```
-tabId, elementKey, kind (page|native), playing, positionMs, durationMs, rate,
-volume, muted, title, videoW/H, rect (l,t,w,h in CSS px), pageFullscreen, locked
+page video  ──(4k-session.js)──►  FourKeeperHost.session(json)  ──►  VideoSession (per tab)
+     ▲                                                                   │  observers (main thread)
+     │                                                                   ├──► InlineVideoToolbar (B)
+     └──── window.__4KSession.cmd(op,arg) ◄── VideoSession.command() ◄───┤
+                                                                         ├──► FullscreenVideoPlayer (C)
+                                                                         └──► MainActivity (PiP + notification)
 ```
 
-- Producer: a new page agent `assets/4k-session.js` replacing the overlay half of `4k-sniffer.js`.
-  A `MutationObserver` (not a 1 s poll) discovers `<video>` elements including open shadow roots,
-  attaches `play/pause/ended/loadedmetadata/timeupdate/ratechange/volumechange/waiting/playing`
-  listeners, and reports `rect` on a `requestAnimationFrame`-coalesced `scroll`/`resize`/`fullscreenchange`.
-  Commands come back through one entry point (`window.__4KSession.cmd(op, arg)`).
-  **The agent registers zero touch listeners.**
-- Consumers: `InlineVideoToolbar`, `FullscreenVideoPlayer`, `MediaPlaybackService` (notification),
-  `MainActivity` (PiP). Consumers never read the WebView directly and never read each other.
-- The registry exposes an observer interface (`onSessionChanged(VideoSession)`) plus
-  `command(tabId, op, arg)`. That is the entire coupling surface.
+- `VideoSession` never holds a `WebView`. Commands go out through
+  `VideoSession.setCommandSink(...)`, installed once in `EmbeddedWebViewPlugin.load()`
+  (`EmbeddedWebViewPlugin.java:710`) and resolved to the tab's WebView on the UI thread.
+- Observers fire on the **main thread only**, and only when a *layout-relevant* field changed.
+  Position/rate/volume are excluded from the change signature (they update twice a second), so the
+  toolbar never relayouts for a clock tick. C reads them from its own 500 ms ticker.
+- B and C never reference each other. B calls `session.command("fullscreen")`; the page's own
+  player enters fullscreen; WebView calls `onShowCustomView`; the plugin opens C. C closes itself
+  and the page leaves fullscreen. That is the whole coupling.
 
-### B. InlineVideoToolbar (independent)
+### A. Page agent — `assets/4k-session.js` (220 lines)
 
-A native `FrameLayout` added to MainActivity's content root, laid out from `VideoSession.rect`
-(CSS px × `webView.getWidth()/innerWidth`), clamped to the WebView bounds.
+- Injected per page in `TabClient.onPageFinished`, next to the sniffer but **outside** the
+  "sniffer enabled" flag (`EmbeddedWebViewPlugin.java:2102`). Token substituted at injection.
+- Picks the video the user is actually watching: `visibleBox()` needs ≥160×90 px, ≥50 % of viewport
+  width, and ≥60 % of the video inside the viewport — a preview card is not a player.
+- Reports `{hasVideo, visible, playing, ended, muted, fullscreen, title, pos, dur, rate, volume,
+  vw, vh, l, t, w, h, pw, ph}` to `FourKeeperHost.session(json, token)` on media events, on
+  `fullscreenchange`, on `resize`/`scroll` (throttled to 100 ms), and on a 500 ms interval.
+- Accepts `cmd(op, arg)`: `play`, `pause`, `toggle`, `seek` (ms), `seekBy` (ms), `rate`,
+  `volume`, `mute`, `fullscreen`, `fullscreen-exit`, `pip`.
+- **Registers zero touch/pointer/mouse listeners.** Verified by the browser test in §11.
+- Uses `requestFullscreen` on the video, then its parent, then `documentElement`; every rejection
+  is caught (a rejected promise used to be an uncaught error — fixed this session).
 
-- Own visibility state (`HIDDEN | COMPACT`), own auto-hide (`COMPACT` fades to a 28 px handle after 2.5 s
-  of inactivity), own lifecycle — it never knows whether C is open.
-- Buttons (44 dp targets): play/pause, −10 s, +10 s, PiP, enter fullscreen (asks the host to open C),
-  and nothing else. Download stays where it is today (the sniffer FAB / sheet).
-- **Anchored to the video's top-left corner**, inset 12 px. Deliberately *not* bottom-right: no major
-  player keeps controls there (that is gear/fullscreen/skip territory). It never spans a recognisable
-  control bar and it is never taller than 44 px, so the page under it stays usable.
-- No gesture listeners. It is a plain view; taps outside its own bounds go to the WebView untouched.
+### B. `InlineVideoToolbar.java` (176 lines)
 
-### C. FullscreenVideoPlayer (independent)
+- Added to `android.R.id.content` by `EmbeddedWebViewPlugin.installInlineToolbar()`
+  (`:906`), i.e. the same container as the tab WebViews, so page CSS pixels map with
+  `width / pageWidth`. `refreshToolbar()` (`:947`) keeps it above the raised tab WebView and is
+  called from `activateTab`, `applyActiveVisibility` and `setUiOverlay`.
+- Full-size, **not clickable** overlay; only the 40 dp pill and its three 44 dp buttons take
+  touches. Everything else falls through to the WebView untouched (a `ViewGroup` that returns
+  `false` from dispatch passes the event to the next sibling).
+- Buttons: play/pause, PiP (`MainActivity.enterPip`), fullscreen (`session.command("fullscreen")`,
+  with a "This page does not allow fullscreen." toast after 1.4 s if nothing happened).
+- Own visibility state: shown while the page video plays and is on screen, hidden 2.2 s after a
+  pause, hidden while `uiOverlayActive` (dashboard) or the browser is not visible, hidden while
+  `pageFullscreen`. Fades with a 180 ms alpha animation.
+- Anchored **top-left of the video + 10 dp**, clamped inside the WebView. Not bottom-right: that is
+  where players put gear/fullscreen/skip. 44 dp tall, 132 dp wide.
 
-A full-window `FrameLayout` added to **MainActivity's** root, not a new activity.
+### C. `FullscreenVideoPlayer.java` (823 lines) — `MODE_PAGE` only
 
-> **Decisive constraint found in Part 1:** the site's fullscreen `View` handed to `onShowCustomView`
-> belongs to the WebView's own window hierarchy and **cannot be reparented into a different Activity**.
-> Therefore C must live in MainActivity. This is also why the current decor-view hack "works" at all.
-
-Two modes behind one chrome:
-
-- `MODE_PAGE` — hosts the site's custom view in `videoSlot`, plus our chrome above it.
-- `MODE_NATIVE` — hosts a `PlayerView` bound to `MediaPlaybackService`'s ExoPlayer for direct stream
-  URLs (the code currently in `VideoPlayerActivity`, extracted into `NativePlayerSurface`).
-
-Behaviour:
-
-- **Gestures are native and only exist here.** The container overrides
-  `onInterceptTouchEvent`: it lets `ACTION_DOWN` reach the child, then intercepts once movement exceeds
-  touch slop and is predominantly vertical. The site's view then receives a proper `ACTION_CANCEL`, so
-  its own tap/double-tap state machine is reset instead of left armed. This is the mechanism page JS
-  cannot provide and is the root fix for §4.1.
-  Left half = brightness (window `screenBrightness`, restored on exit), right half = media volume via
-  `AudioManager` (allowed here — the player owns the screen), horizontal on the bottom strip = seek.
-- Controls: play/pause, seekbar with current/duration, ±10 s, speed sheet (0.25×–2×, applied to the
-  page element or `player.setPlaybackSpeed`), screen lock (locks all but the lock button), PiP, close.
-  Auto-hide 3 s, tap toggles, HUD for brightness/volume.
-- Orientation: `setRequestedOrientation` derived from the video aspect (landscape when
-  `videoW >= videoH`, `SCREEN_ORIENTATION_SENSOR_LANDSCAPE`; portrait videos stay
-  `SCREEN_ORIENTATION_UNSPECIFIED`). MainActivity already absorbs `orientation|screenSize`, so the
-  player re-lays out in `onConfigurationChanged` without a recreate. **Landscape alone never opens C
-  and never enables gestures — only an explicit enter does.**
-- System UI: `WindowInsetsControllerCompat` (`androidx.core` is already a dependency), hide
-  system bars + `BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`, restore on exit.
-- Back: register an `OnBackPressedCallback` (`androidx.activity`) that exits C first.
-- Own visibility state; B is untouched while C is open (B hides itself only because the session reports
-  a fullscreen rect — one-way, no call into B).
-
-### Independence guarantees (mandatory, check in review)
-
-1. B and C never reference each other's classes. Both reference `VideoSession` and a small
-   `PlayerHost` callback (open fullscreen / enter PiP) implemented by `MainActivity`.
-2. Each has its own `show()/hide()` and its own handler for auto-hide.
-3. Removing C entirely must leave B fully functional, and vice versa.
+- Opened by `TabChromeClient.onShowCustomView` (`EmbeddedWebViewPlugin.java:2274`) via
+  `FullscreenVideoPlayer.show(activity, view, callback, tabId)`; it attaches itself to the
+  **activity decor view** because the site's fullscreen view belongs to the WebView's window and
+  cannot be moved to another activity. `onHideCustomView` (`:2288`) tears it down.
+- Chrome over the video slot: close (44 dp), title, lock in a floating top row; play/pause, time,
+  seekbar and speed (`1×` → 0.5/0.75/1/1.25/1.5/2 chips) in a floating 56 dp bottom bar.
+- Auto-hide 3.2 s while playing; any chrome interaction wakes it. When hidden the bars are
+  `INVISIBLE` (not just transparent) so they cannot swallow gestures.
+- **Gestures exist only here** (see §5). Brightness uses the window's `screenBrightness`, volume
+  `AudioManager.STREAM_MUSIC`, both restored/scoped correctly.
+- Orientation: landscape video → `SCREEN_ORIENTATION_SENSOR_LANDSCAPE`; portrait video → leave the
+  requested orientation `UNSPECIFIED`. The previous value is restored on exit. Landscape alone
+  never opens C and never enables gestures.
+- System bars: `WindowInsetsControllerCompat.hide(systemBars())` with
+  `BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`; restored on exit.
+- Back: `OnBackPressedCallback` registered while open (Capacitor 7 does not override
+  `onBackPressed`, so the dispatcher callback wins) → asks the page to exit fullscreen, force-closes
+  after 700 ms if the page does not answer.
+- One owner: `static FullscreenVideoPlayer current`; entering twice finishes the previous instance
+  first; `MainActivity.onDestroy` calls `release(this)`; window brightness, orientation and bars are
+  restored in `restoreFullscreenState()`.
 
 ---
 
-## 6. Files
+## 5. Gesture matrix (only inside C)
 
-### New
-
-| Path | Purpose |
+| Gesture | Behaviour |
 |---|---|
-| `android/app/src/main/java/com/swiss9/fourkeeper/VideoSession.java` | per-tab state + static registry + observers + `command()` |
-| `android/app/src/main/java/com/swiss9/fourkeeper/InlineVideoToolbar.java` | layer B |
-| `android/app/src/main/java/com/swiss9/fourkeeper/FullscreenVideoPlayer.java` | layer C (container, chrome, gestures, lock, speed) |
-| `android/app/src/main/java/com/swiss9/fourkeeper/NativePlayerSurface.java` | `PlayerView` + service binding, extracted from `VideoPlayerActivity` |
-| `android/app/src/main/java/com/swiss9/fourkeeper/PlayerTheme.java` | `#09090b / #18181b / #ffffff / #a1a1aa` + dp helper, one place |
-| `android/app/src/main/assets/4k-session.js` | page agent: detection, event reporting, command execution, **no touch listeners** |
+| Vertical drag, left half | Brightness 2 %–100 %, HUD shows percentage |
+| Vertical drag, right half | Media volume (system stream), HUD shows percentage |
+| Horizontal drag, **chrome hidden** | Seek preview in the HUD, applied on release (max ±120 s across the screen) |
+| Horizontal drag, chrome visible | **Not claimed** — it would fight the seekbar |
+| Single tap, chrome hidden | Shows our chrome (the tap is claimed); the site sees nothing |
+| Single tap, chrome visible | Passes to the site, so its own controls stay reachable; ours hide on the 3.2 s timer |
+| Locked | Every touch is consumed except the 44 dp unlock button |
 
-### Modified
-
-| Path | What changes |
-|---|---|
-| `EmbeddedWebViewPlugin.java` (5754 lines) | inject `4k-session.js` at document start (`WebViewCompat.addDocumentStartJavaScript`, same pattern as `4k-youtube.js`) instead of on `onPageFinished`; replace `videoState/mediaProgress/videoSize/gestureActive` (`:1287-1310`, `:1266`) with `sessionEvent(json)` / `sessionRect(...)`; `onShowCustomView` (`:2216`) hands the view to layer C instead of the decor view; `onHideCustomView` notifies C; delete `pageGestureActive` and its two readers (`:504`, `:522`) |
-| `MainActivity.java` | host both layers in the content root; `PlayerHost` implementation; `OnBackPressedCallback`; keep `webVideoPlaying`/`webVideoWidth/Height` as session-derived mirrors until PiP moves |
-| `MediaPlaybackService.java` | drive `startWeb/updateWebProgress/stopWeb` from `VideoSession` observers instead of the three bridge methods |
-| `VideoPlayerActivity.java` | becomes a thin wrapper around `NativePlayerSurface` (keeps Settings → "Test Native Player" working), or is deleted once C is verified |
-| `assets/4k-sniffer.js` | **delete** `dim`, `#4k-overlay`, `#4k-pill`, HUD, `setVideoVolume`, `onGestureStart/Move/End`, `bindGestures`, `placePlay`'s overlay code, `skipAd`'s fixed-point clicking if it fights C — keep the sheet, FAB, `reportProgress` replacement, `dropAdSlots`, `recoverStall` |
-| `www/app.js`, `www/index.html`, `www/styles.css` | new "Player" settings rows (default speed, gesture side swap, auto-fullscreen on rotate = off by default); keep the existing `settingSection('Player', …)` block at `app.js:4779` as the anchor |
-| `AndroidManifest.xml` | likely unchanged (no new activity under the chosen design) |
-
-### Explicitly not touched
-
-`FilterEngine.java`, `AdBlockManager.java`, `MultiThreadDownloader.java`, `NewPipeDownloader.java`,
-`assets/4k-overlay.js` (ad cleanup), `assets/4k-youtube.js` (ad scrub), `assets/4k-reading.js`.
+Implementation notes:
+- `onInterceptTouchEvent` claims a vertical drag only after `touchSlop` and `|dy| > 1.2|dx|`; the
+  site's view then receives a real `ACTION_CANCEL` (the child already had `ACTION_DOWN`).
+- Horizontal seek is only claimed after `1.5 × slop` and `|dx| > 1.5|dy|`.
+- `ACTION_CANCEL` ends any gesture and keeps the brightness/volume already applied (that is what the
+  user asked for), hides the HUD, re-arms auto-hide.
+- A drag that starts on our own bars is never claimed (the bars are children; the `DOWN` hit-test
+  returns false).
 
 ---
 
-## 7. Implementation plan
+## 6. Playback state wiring (what replaced the old bridges)
 
-### Part 2 — Layer A + Layer B (next session)
+Deleted from `PageBridge`: `videoState`, `mediaProgress`, `videoSize`, `gestureActive`
+(and the plugin's `pageGestureActive` field plus its three uses in `PullToRefreshListener`).
 
-1. `VideoSession.java` + registry + observers. Pure Java, no UI. Compiles alone.
-2. `assets/4k-session.js`: detection via `MutationObserver` (recursive walk for open shadow roots),
-   coalesced rect reporting, command entry point. Extend `.harness/tmp/sniff/index.html` with session
-   checks (element discovered, play/pause raises events, rect follows scroll, **no document-level touch
-   listener is registered** — assert with a monkey-patched `addEventListener`).
-3. Plugin wiring: document-start injection, `sessionEvent`/`sessionRect` bridge methods,
-   remove `gestureActive` + `pageGestureActive` (and keep pull-to-refresh working via a session flag).
-4. Strip the overlay/gesture half of `4k-sniffer.js`; keep the download sheet intact and re-run the
-   existing 13 sniffer checks.
-5. `InlineVideoToolbar.java` + `PlayerTheme.java`, hosted by MainActivity, driven by the session.
-6. **Build**: `cd android && ./gradlew assembleDebug` (or push and read CI). Do not start Part 3 before
-   this is green.
-
-### Part 3 — Layer C (+ migration)
-
-7. `NativePlayerSurface.java` extracted from `VideoPlayerActivity`; `VideoPlayerActivity` reduced to a
-   wrapper, still working for Settings → "Test Native Player".
-8. `FullscreenVideoPlayer.java`: container, `onInterceptTouchEvent` gesture layer, chrome, auto-hide,
-   lock, speed, insets, orientation, back handling, PiP hand-off.
-9. `onShowCustomView` → `MODE_PAGE`; `openPlayer()` → `MODE_NATIVE`. Delete the decor-view code and the
-   duplicate brightness/volume from `VideoPlayerActivity`.
-10. Settings "Player" rows in `www/`, then `npx cap sync android`.
-11. **Build + device pass**: YouTube (speed menu, seek, timestamps, fullscreen, rotate), one iframe
-    player, one HLS site, one direct-mp4 site. Record each result in this file.
+Now:
+- `FourKeeperHost.session(json, token)` → `VideoSession.update(tabId, JSONObject)` (bridge thread,
+  posted to main).
+- `MainActivity` observes the session (`MainActivity.java:42`): sets `webVideoPlaying`,
+  `webVideoWidth/Height`, and starts/stops `MediaPlaybackService.startWeb/stopWeb` on a real
+  transition. A 1 s ticker (`:55`) feeds `updateWebProgress` so the notification keeps its clock.
+- `VideoSession.announce(tabId)` is called from `activateTab` so PiP/notification follow a tab
+  switch even when that tab's fields did not change.
+- `EmbeddedWebViewPlugin.webMediaCommand()` (notification play/pause) now goes through
+  `VideoSession.command` first, with the old direct-`<video>` JS kept only as a fallback.
+- `VideoSession.remove(tabId)` on tab close, `VideoSession.release()` on plugin destroy.
 
 ---
 
-## 8. Decisions made (do not re-litigate without a reason)
+## 7. Files
 
-| # | Decision | Why |
+**Added**
+
+| File | Lines | Purpose |
 |---|---|---|
-| D1 | Gestures become **native**, page JS keeps **zero** touch listeners | §4.1/§4.2: only native `onInterceptTouchEvent` can deliver a correct `ACTION_CANCEL` to the site |
-| D2 | Layer C is a **ViewGroup in MainActivity**, not a new Activity | the site's custom view cannot cross activity windows (§5C) |
-| D3 | One shared object (`VideoSession`) is the only coupling between B and C | user requirement: independent lifecycles |
-| D4 | Toolbar anchors **top-left**, never bottom-right | bottom-right is gear/fullscreen/skip territory (§4.2) |
-| D5 | Keep the existing `MediaPlaybackService` + ExoPlayer as `MODE_NATIVE`; do not rewrite | it already works, including the foreground-notification crash fix |
-| D6 | Keep downloads exactly as they are; no library/index (user exclusion) | scope |
-| D7 | Page-side heuristic fullscreen detection (`fullscreen()` geometric test) is deleted | unreliable; use `document.fullscreenElement` / the native custom-view signal instead |
+| `android/app/src/main/assets/4k-session.js` | 220 | Layer A page agent |
+| `android/app/src/main/java/com/swiss9/fourkeeper/VideoSession.java` | 203 | Per-tab shared state, observers, command sink |
+| `android/app/src/main/java/com/swiss9/fourkeeper/PlayerUi.java` | 188 | Player palette, dp, pills, vector icon view, icon button |
+| `android/app/src/main/java/com/swiss9/fourkeeper/InlineVideoToolbar.java` | 176 | Layer B |
+| `android/app/src/main/java/com/swiss9/fourkeeper/FullscreenVideoPlayer.java` | 823 | Layer C (`MODE_PAGE`), chrome, gestures, lock |
+
+**Modified**
+
+| File | Change |
+|---|---|
+| `android/app/src/main/java/com/swiss9/fourkeeper/EmbeddedWebViewPlugin.java` | session agent injection + `session` bridge, command sink, toolbar install/refresh, `onShowCustomView`/`onHideCustomView` delegate to C, removed the four old bridges + `pageGestureActive`, `VideoSession.remove` on tab close/closeAll, `activeTabIdOf()` |
+| `android/app/src/main/java/com/swiss9/fourkeeper/MainActivity.java` | session observer for PiP/notification, 1 s progress ticker, `onDestroy` cleanup + `FullscreenVideoPlayer.release` |
+| `android/app/src/main/assets/4k-sniffer.js` | 1083 → 699 lines: removed `#4k-overlay`, `#4k-pill`, HUD, dim layer, all gesture listeners, the three state reports, `placePlay`/`asleep`/`paint`; kept the download sheet, FAB/badge, `skipAd`, `dropAdSlots`, `recoverStall`, SPA re-render |
+
+**Removed:** nothing. `VideoPlayerActivity` and `MediaPlaybackService` are untouched (still the
+player for direct streams/downloads).
 
 ---
 
-## 9. Task ledger
+## 8. Completed vs incomplete
 
-### Completed (Part 1)
+### Completed and wired
 
-- [x] Read `VIDEO_PLAYER_HANDOFF.md` — did not exist; created it.
-- [x] Verified repository state: `main` @ `aa99f43`, clean tree, HEAD == local `origin/main`.
-- [x] Read: `EmbeddedWebViewPlugin.java` (relevant regions), `MainActivity.java`,
-      `VideoPlayerActivity.java`, `MediaPlaybackService.java` (API surface), `assets/4k-sniffer.js`,
-      `assets/4k-overlay.js`, manifest, both `build.gradle` files, CI workflow.
-- [x] Root-caused all six reported symptoms with file:line evidence (§4).
-- [x] Designed the three layers, the coupling contract and the independence guarantees (§5).
-- [x] File-level change list and a two-part implementation plan (§6-7).
+- Shared session per tab, with command channel both ways.
+- Inline toolbar with play/pause, PiP and fullscreen request, no page touch interception.
+- C hosting the site's own fullscreen view with native chrome (close, title, lock, play/pause,
+  seekbar, current/duration, 0.5×–2× speed).
+- Brightness/volume/horizontal-seek gestures, HUD feedback, cancellation, screen lock.
+- Auto-hiding controls, landscape orientation for landscape video, system bars hidden/restored,
+  hardware Back exits C, brightness/orientation restored on exit, single-instance guard, release
+  on activity destroy.
+- PiP entry on leaving the app, PiP aspect from the video's real size, background notification
+  with title/clock/progress driven from the session.
+- Sniffer download flow unchanged (sheet, yt-dlp probe, formats, rows, FAB badge) and now free of
+  player UI.
 
-### Remaining (Part 2/3) — in order
+### Not implemented (do not claim otherwise)
 
-- [ ] `VideoSession.java` + registry
-- [ ] `assets/4k-session.js` + harness checks
-- [ ] Plugin bridge rewrite (`sessionEvent`, `sessionRect`, drop `gestureActive`)
-- [ ] Strip overlay/gestures from `4k-sniffer.js` (keep the sheet)
-- [ ] `InlineVideoToolbar.java` + `PlayerTheme.java`
-- [ ] Build green + device check (Part 2 exit gate)
-- [ ] `NativePlayerSurface.java` extraction
-- [ ] `FullscreenVideoPlayer.java`
-- [ ] `onShowCustomView` / `openPlayer` migration, delete decor-view code
-- [ ] Settings "Player" rows in `www/`
-- [ ] Build green + full device pass (Part 3 exit gate)
-
----
-
-## 10. Build verification
-
-**This session changed no Kotlin/Java/JS source, so no build was run and none is claimed.**
-What is known and how it can be checked:
-
-- Last recorded CI result for these commits: run `47642830934` — green (recorded in an earlier
-  session). **Not re-verified in this session**: `gh api` failed with a TLS handshake timeout from this
-  device, so treat CI status as unconfirmed.
-- Local build is *possible* on this device (Java 21, `gradle`, `d8`, `aapt2`, `apksigner` installed and
-  `android/gradlew` present; `dl.google.com` reachable) but needs the Android SDK for **API 36** and a
-  full AGP dependency download. If used, call `android_sdk_install` (platform 36, gradle) once and then
-  `cd android && ./gradlew assembleDebug`. Expect a long first run.
-- Preferred check while iterating: push to `main` and read the `Build Android APK` workflow
-  (`.github/workflows/build.yml` → `./gradlew assembleDebug`, artifact `app-debug`).
-- Never mark a task complete in §9 without an actual compiler run.
+1. **`MODE_NATIVE` (ExoPlayer inside C).** C only shows the site's own fullscreen view. Direct
+   `.mp4`/`.m3u8` playback still opens `VideoPlayerActivity`, which has its own gestures. Merging
+   the two is the Part 3 decision (§13).
+2. **Reliable fullscreen entry from the toolbar.** `requestFullscreen` from
+   `evaluateJavascript` has no user activation, so Chrome-based WebView may reject it. The button
+   then toasts "This page does not allow fullscreen." The reliable path into C is the site's own
+   fullscreen button (a real tap) → `onShowCustomView`. Not yet measured on a device.
+3. **Double-tap seek, ±10 s buttons, per-video "hide toolbar" action.** Deliberately out of scope.
+4. **Iframe / closed-shadow-root videos.** The page agent only sees the top document (same limit as
+   before). A cross-origin iframe that goes fullscreen is handled by WebView itself; C is not
+   involved.
+5. **PiP button inside C** and "external player" shortcut inside C.
+6. **Landscape lock for portrait videos** (a portrait video in C keeps the current orientation).
+7. **C's chrome does not emulate the site's controls.** The site's own controls remain in its
+   fullscreen view; ours floats above it. On YouTube both bars appear at the bottom — visually
+   busy, functionally fine.
 
 ---
 
-## 11. Known problems / risks to watch
+## 9. Known bugs / limitations found this session
 
-1. `EmbeddedWebViewPlugin.java` is 5754 lines. Splitting it is **not** part of this overhaul; touch only
-   the regions listed in §6, and keep the existing `try/catch` discipline around WebView callbacks (an
-   exception escaping one kills the process — see the `blocksRequest` wrapper).
-2. The sniffer is the only path to the downloader. Any edit to `4k-sniffer.js` must keep the sheet,
-   FAB badge, `pushSniffer` update protocol and `MEDIA_SCAN_JS` rows working. Nothing is committed
-   unless the sniff harness still passes.
-3. Bridge methods are called from page JS; they must keep validating `secretToken`.
-4. `videoState`/`mediaProgress`/`videoSize` are currently the *only* producers of PiP and notification
-   state. They must be re-pointed at `VideoSession` in the same commit that deletes them, or background
-   audio/PiP breaks.
-5. WebView rect → view coordinates: a `<video>` inside an iframe reports iframe-local coordinates.
-   Do not draw the toolbar from iframe rects (the page agent only reports top-document geometry;
-   iframes are handled by the site's own fullscreen, which lands in `MODE_PAGE`).
-6. Horizontal-seek gesture must not fire while the controls are visible (conflicts with dragging the
-   seekbar); gate it on `controlsHidden`.
-
----
-
-## 12. Exact next action for Part 2
-
-Create `android/app/src/main/java/com/swiss9/fourkeeper/VideoSession.java`:
-
-- immutable-ish public fields per §5A (`tabId`, `elementKey`, `kind`, `playing`, `positionMs`,
-  `durationMs`, `rate`, `volume`, `muted`, `title`, `videoW/H`, `rectLeft/Top/Width/Height`,
-  `pageFullscreen`, `visible`);
-- `static VideoSession of(int tabId)`, `static void remove(int tabId)`,
-  `static void update(int tabId, JSONObject json)`, `static void addObserver(Observer o)` /
-  `removeObserver(Observer o)`, `static void command(int tabId, String op, String arg)` (dispatches to
-  the tab's `WebView.evaluateJavascript("window.__4KSession&&window.__4KSession.cmd(...)")`);
-- observer callbacks dispatched on the main thread only, and only when a field actually changed.
-
-Then, and only then, write `assets/4k-session.js` and wire the plugin. Build before moving on.
+1. **Toolbar covers the site's top-left area** (title, back-to-feed). Chosen deliberately over the
+   bottom-right (gear/fullscreen/skip). If a site puts a control at the video's top-left, the pill
+   sits over it. Not observed on a device yet.
+2. **Our chrome and the site's chrome are both on screen in C.** Our bars auto-hide after 3.2 s;
+   the site's behave as they do. No attempt is made to suppress the site's UI (that would require
+   per-site hacks).
+3. **Single tap while our chrome is hidden is consumed** to bring our chrome back; the site's own
+   tap-toggle does not fire for that first tap. While our chrome is visible taps pass through, so a
+   second tap reaches the site. This is a deliberate trade-off, documented in §5.
+4. **`requestClose` force-closes after 700 ms** if the page does not answer `fullscreen-exit`. If a
+   site exits fullscreen asynchronously slower than that, the player may close while the page thinks
+   it is still fullscreen (it then restores on its own `fullscreenchange`). Unverified on a device.
+5. **Speed changes can be overwritten by the site** (YouTube re-applies its own rate on quality
+   switches). The session reports the real rate back twice a second, so the label self-corrects.
+6. **`VideoSession` has no `elementKey`.** If a page swaps its `<video>` element, the session
+   follows the new biggest video on the next report; the toolbar does not flicker because its
+   visibility depends on flags, not identity.
+7. **Not run on a phone at all this session.** Everything below the build gate is code-verified,
+   type-checked and page-agent-tested in a browser, not observed in the app.
 
 ---
 
-## 13. Session checkpoint (Part 1)
+## 10. Build status
 
-- Delivered: full architecture analysis, six root causes with line evidence, three-layer design,
-  component responsibilities, file list, two-part plan, decisions log.
-- Source code modified: **none**. Commit contains `VIDEO_PLAYER_HANDOFF.md` only.
-- Builds run: **none** (nothing to build). No unverified functionality is claimed anywhere.
-- Known unverified assumptions: the exact on-device behaviour of Back during `MODE_PAGE` fullscreen
-  (§4.3), and whether any site relies on our page-side `skipAd` corner clicks once layer C exists.
-- Next session starts at §12 and must not skip the build gate at §7 step 6.
+- **CI: green.** `.github/workflows/build.yml` → `./gradlew assembleDebug`, run
+  [47671250420](https://github.com/swiss9/4keeper/actions/runs/47671250420) on `c9b9cc9`
+  (`video-player-overhaul`): success, 2m40s, APK artifact `app-debug`.
+- **Local Gradle is not usable on this phone** and was not used to claim a result:
+  - `./gradlew` download of `gradle-8.14.3-all.zip` times out after the wrapper's 10 s
+    `networkTimeout`, and the wrapper's default `GRADLE_USER_HOME` resolved to a non-existent
+    Termux path (fix: `export GRADLE_USER_HOME=$PWD/.harness/gradle-home`, not committed);
+  - the packaged `gradle` binary fails at startup: `Failed to load native library
+    'libnative-platform.so' for Linux aarch64`.
+  - The locally installed `android.jar` (API 36, via `android_sdk_install`) **is** usable with
+    `javac`, which is how the new native classes were type-checked (§11).
+- `android/local.properties` is gitignored and holds a machine-local `sdk.dir`; it is not committed.
+
+---
+
+## 11. Tests actually performed (commands + results)
+
+1. **JS syntax:** `node --check` on `4k-session.js` and `4k-sniffer.js` → clean.
+2. **Native type-check (no Gradle):**
+   ```
+   javac -cp $HOME/android-sdk/platforms/android-36/android.jar \
+         -d .harness/tmp/javastub/out <androidx stub classes> \
+         VideoSession.java PlayerUi.java InlineVideoToolbar.java FullscreenVideoPlayer.java
+   ```
+   → **compiles clean** (first run caught one real error: a field initializer in
+   `InlineVideoToolbar` reading `host` before assignment; fixed). Stubs live in
+   `.harness/tmp/javastub/` (gitignored) and cover only `ComponentActivity`,
+   `OnBackPressedCallback`, `WindowCompat`, `WindowInsetsCompat`, `WindowInsetsControllerCompat`.
+3. **Page agent browser test** (`.harness/tmp/session/index.html`, `python3 -m http.server 8793`,
+   in-app browser): 26 checks, **26/26 pass** — payload + token, video pick, rect 353×240, page
+   size, title, duration 120 s, play/pause/toggle command round-trip, `seek` 45 s, `seekBy` +10 s,
+   `rate` 1.5, `volume` 0.4 (unmutes), `mute`, PiP through the host, fullscreen command does not
+   throw, **no touch/pointer/mouse listeners installed**, `window.__4KSession` exposed.
+   Console check after the fullscreen fix: **0 errors**.
+4. **Sniffer smoke test** (`.harness/tmp/session/sniffer.html`): 7 checks, **7/7 pass** — host and
+   shadow root attached, FAB visible, sheet opens with the Direct Media / yt-dlp tabs, **no touch
+   listeners**, **no `#4k-pill` overlay**, no page errors.
+5. **CI APK build:** see §10. This is the only full-project compiler run.
+
+Not tested: anything requiring a device (gestures, lock, orientation, insets, Back, PiP,
+notification, real YouTube/HTML5 playback). No instrumentation tests exist for these classes.
+
+---
+
+## 12. Risks the next session must know
+
+1. **Touch handling is the sharp edge.** C claims `DOWN` in the centre band while its chrome is
+   hidden; if a device shows problems, the first suspect is `onInterceptTouchEvent` returning
+   `true` before the child ever gets `ACTION_DOWN`. The site's view gets no `ACTION_CANCEL` in that
+   case because it never got a `DOWN` — that is intended for the tap-to-show-chrome gesture, but it
+   also means the first tap is invisible to the page.
+2. **`MediaPlaybackService` state is now driven by the session**, not by page bridge calls. If PiP or
+   the notification misbehave, check `VideoSession` reporting first (`__4KSession` must exist and
+   `FourKeeperHost.session` must be firing twice a second).
+3. **The toolbar lives in `android.R.id.content` and is raised with `bringToFront()`** on tab
+   switch and overlay changes. Anything that raises a WebView or the dashboard without calling
+   `refreshToolbar()` will leave the toolbar behind that view.
+4. **The sniffer is still the only path to the downloader.** Its sheet/FAB protocol
+   (`pushSniffer` → `window.__4kSniffer.update`) was not touched; the 699-line file is now free of
+   player UI.
+5. **Do not re-add page-side gestures.** The one structural rule of this overhaul: page JS reports
+   and obeys, native owns touch.
+
+---
+
+## 13. Exact next action for Part 3
+
+1. **Device-test the built APK** (install `app-debug.apk` from the CI run). Walk this list and
+   record pass/fail per item in this file:
+   - plain HTML5 `<video>` on a test page: toolbar appears only while playing; its three buttons
+     work; page taps/scroll are unaffected;
+   - site fullscreen button → C opens with chrome, correct aspect, landscape, bars hidden;
+   - brightness/volume drags, horizontal seek with chrome hidden, tap-to-show-chrome,
+     lock/unlock, speed chips, Back exits, window/orientation/bars restored, re-enter C twice;
+   - YouTube: tap speed menu, captions, timestamp drag — must behave exactly as without 4Keeper
+     (this is the regression that started the overhaul);
+   - background audio + notification toggle + PiP on home;
+   - downloads still open the sheet, list formats, download.
+2. **If the toolbar's fullscreen button is refused on device** (expected), decide between:
+   (a) drop the button and rely on the site's own fullscreen control, or
+   (b) implement `MODE_NATIVE` for direct `.mp4`/`.m3u8` sessions by hosting `PlayerView` bound to
+   `MediaPlaybackService`'s player inside C instead of `VideoPlayerActivity`, pausing the page
+   video while it plays. Option (b) is the only honest way to give portrait phones a fullscreen
+   player on sites whose button is hard to hit; it must not create a second playback engine.
+3. Then: per-site polish only if §13.1 shows a real problem. Do not tune the toolbar position
+   blindly — it is already out of the bottom-right control zone.
+
+---
+
+## 14. Session checkpoint (Part 2)
+
+- **Delivered:** layers A, B and C (`MODE_PAGE`) implemented and wired; old page overlay, page
+  gestures and the four ad-hoc bridges deleted; sniffer trimmed to downloads + ad leftovers +
+  stall watchdog; PiP/notification re-pointed at the shared session.
+- **Verified:** CI `assembleDebug` green (run 47671250420); new native classes compile against
+  API 36; page agent 26/26; sniffer 7/7; no page-side touch listeners anywhere.
+- **Unverified:** everything that needs a running phone (gestures, lock, orientation, insets, Back,
+  PiP, notification, real sites).
+- **Next session starts at §13.1** — install the CI APK and walk the device checklist before
+  writing more code.

@@ -348,13 +348,14 @@ public final class FullscreenVideoPlayer extends FrameLayout {
             LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         /* The session already knows the video's shape; landscape-only rotation,
          * portrait videos keep the phone as it is. */
+        /* Landscape only for a landscape picture; an unknown shape or a portrait
+         * video leaves the phone's own rotation alone. */
         originalOrientation = activity.getRequestedOrientation();
         VideoSession session = VideoSession.of(tabId);
-        if (session != null && session.videoWidth > 0 && session.videoHeight >= session.videoWidth) {
-            activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-        } else {
-            activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
-        }
+        activity.setRequestedOrientation(session != null
+            && session.videoWidth > session.videoHeight
+            ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         hideSystemBars();
         registerBack();
         VideoSession.addObserver(sessionObserver);

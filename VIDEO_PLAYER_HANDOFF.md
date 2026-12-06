@@ -5,6 +5,21 @@ separate AI sessions. Verify every claim here against the repository before rely
 
 | | |
 |---|---|
+| Part | **3 of 3 — QA, refinement and final build** (the table below this one describes Part 2; §15 describes this session) |
+| Session date | 2026-12-06 |
+| Branch | `main` (Part 2's branch was already merged) |
+| Commits this session | `6fd37b5` (fullscreen chrome no longer covers the site's controls), `f1555b9` (landscape only for a landscape picture), then this handoff commit |
+| Source changes this session | 3 files modified, 0 added, 0 removed (see §15.3) |
+| Build run this session | **GitHub Actions `Build Android APK`, run `47676571050` on `f1555b9`: SUCCESS** (2m31s, artifact `app-debug`, 45.8 MB). Run `47676317332` on `6fd37b5` also **SUCCESS** |
+| Tests performed here | 4: javac type-check, page-agent browser harness 31/31, sniffer smoke 7/7, layout-math check 50/50 — see §15.4 |
+| Real-device tests | **NOT PERFORMED** — this environment has no Shizuku, root or adb, so the APK could not be installed or driven. See §15.5 |
+| Uncommitted at end of session | none |
+| Status | **Implementation complete; verification incomplete.** Not marked COMPLETE — see §15.7 |
+
+### Part 2 session record (kept verbatim)
+
+| | |
+|---|---|
 | Part | 2 of 3 — implementation of layers A, B and C (page mode) |
 | Session date | 2026-12-06 |
 | Branch | `video-player-overhaul` → merged to `main` at the end of this session |
@@ -393,3 +408,153 @@ notification, real YouTube/HTML5 playback). No instrumentation tests exist for t
   PiP, notification, real sites).
 - **Next session starts at §13.1** — install the CI APK and walk the device checklist before
   writing more code.
+
+---
+
+## 15. Part 3 — QA, refinement and final build
+
+### 15.1 What this session did
+
+Read this file, then read the code it describes line by line (`FullscreenVideoPlayer`,
+`InlineVideoToolbar`, `VideoSession`, the plugin's fullscreen/toolbar/destroy wiring, the page
+agent). Nothing here is taken from Part 2's claims: every statement below was checked against the
+tree. Seven defects were found and fixed; four checks were run here, and the project was compiled
+by CI twice. **No device test was possible in this environment** (§15.5) and the project is
+therefore **not** marked COMPLETE.
+
+### 15.2 Final architecture (unchanged, confirmed)
+
+| Layer | Owns | Never does |
+|---|---|---|
+| A `4k-session.js` + `VideoSession` | the per-tab report (hasVideo/playing/visible/fullscreen/rect/pos/dur/rate/volume/vw/vh) and the command channel | touch listeners, `preventDefault`, wrapping media methods |
+| B `InlineVideoToolbar` | its own 3-button pill, visibility, 2.2 s pause grace | touch anything outside the pill; reference C |
+| C `FullscreenVideoPlayer` | hosting the site's fullscreen view, its two pills, gestures, lock, orientation, system bars, Back | own a player; reference B |
+
+The page's own player stays the only playback engine. Both native layers read the session and send
+commands through it; they do not talk to each other.
+
+**Chrome placement (the rule that answers regression 2).** Anything we draw is placed from the
+*letterboxed picture* and the window insets, never from a fixed screen offset:
+
+```
+picture  = centre-fit of (videoWidth x videoHeight) in the view
+band     = max(56dp, 12 % of picture height)        // the strip a site bar draws in
+pillY    = viewHeight - (viewHeight - pictureBottom) - band - insetBottom
+topPillY = pictureTop + 10dp + insetTop
+```
+
+If a window is too short for both a site bar and the pill, the band gives way first so the pill
+stays on screen (`.harness/tmp/geometry_check.py` asserts both halves of that promise).
+
+**Tap policy (the answer to regression 1).** A tap is *never* taken from the page:
+
+| Situation | What happens |
+|---|---|
+| clean tap on the picture, our chrome hidden | site's player gets the tap; our chrome appears |
+| clean tap on the picture, our chrome visible | site's player gets the tap; our chrome hides |
+| tap on our pills | our buttons only (they are the touch target) |
+| drag past the slop | we take the stream: left half brightness, right half volume; horizontal seek only while our chrome is hidden |
+| locked | every touch but the unlock button is swallowed (that is the point of lock) |
+
+So a tap on a paused video resumes it through the site's own play affordance, and a tap on
+YouTube's settings, captions or progress bar reaches YouTube every time.
+
+### 15.3 Bugs fixed this session
+
+1. **Duplicate control bars (regression 2).** The bottom bar was `MATCH_PARENT` wide, 56 dp tall,
+   12 dp from the bottom edge - the exact strip a site's fullscreen bar draws in. It is now a
+   compact floating pill in the band above it, sized from the picture
+   (`FullscreenVideoPlayer.applyChromeGeometry`).
+2. **Every tap was intercepted (regression 1).** `onInterceptTouchEvent` claimed any tap in the
+   centre 76 % of the screen before the page saw it, so the site's own play, settings and captions
+   buttons never received those taps. Taps are now dispatched untouched; only drags are stolen.
+   The bookkeeping moved to `dispatchTouchEvent` so it runs exactly once per gesture.
+3. **The top bar covered the site's top chrome.** A full-width opaque row became a compact centred
+   pill (close, title capped at 40 % of the picture width, lock).
+4. **Auto-hide could not start.** It was only armed by user interaction and refused to run unless
+   the video was already playing, so a player opened on a paused video kept both bars forever.
+   It now runs on presence and stands down while dragging, over the speed chips, or locked.
+5. **`InlineVideoToolbar` never left a paused video.** `apply()` posted `hideAfterPause`
+   (= [refresh]) and `refresh()` re-entered `apply()`, which posted it again: an infinite 2.2 s poll
+   that never hid anything. The grace now runs off the last time playback was observed.
+6. **Unknown video shape forced landscape.** `videoWidth > 0 && videoHeight >= videoWidth` sent
+   everything else to `SENSOR_LANDSCAPE`, including "not reported yet". Landscape now needs
+   `videoWidth > videoHeight`; anything else leaves the phone's rotation alone.
+7. **Stale session command sink.** `VideoSession.setCommandSink` was never cleared in
+   `handleOnDestroy`, leaving a reference to destroyed WebViews. Now cleared.
+8. Also removed: the now-dead `tapZone()` helper.
+
+Files touched: `FullscreenVideoPlayer.java`, `InlineVideoToolbar.java`,
+`EmbeddedWebViewPlugin.java` (one line, item 7). No file added or removed.
+
+### 15.4 QA actually performed (with results)
+
+| # | Check | Command / harness | Result |
+|---|---|---|---|
+| 1 | Native type-check, API 36 | `javac -cp $HOME/android-sdk/platforms/android-36/android.jar .harness/tmp/javastub/out ... VideoSession PlayerUi InlineVideoToolbar FullscreenVideoPlayer` | **clean** (the androidx stubs needed `androidx.core.graphics.Insets` and `WindowInsetsCompat.toWindowInsetsCompat/getInsets` added first) |
+| 2 | Page agent, in-app WebView | `.harness/tmp/session/index.html` on `localhost:8793` | **31/31** - the 26 Part 2 checks plus 5 new: site play/speed/CC taps still reach the page, no site tap had its default suppressed, a site range input still drives the page, the agent injects nothing into the player, a 40-event scroll storm produces at most 4 bridge calls |
+| 3 | Sniffer smoke | `.harness/tmp/session/sniffer.html` | **7/7** |
+| 4 | Chrome placement maths | `python3 .harness/tmp/geometry_check.py` | **50/50** - 5 windows x 5 picture shapes x 2 bottom insets: pill clears a 48 dp site bar, stays inside the picture, stays on screen |
+| 5 | APK build | CI `Build Android APK` run `47676317332` on `6fd37b5`, then run `47676571050` on `f1555b9` | **SUCCESS / SUCCESS**, artifact `app-debug` 45.8 MB |
+| 6 | JS syntax | `node --check 4k-session.js` | clean |
+
+Checks 2 and 4 are page-level and maths-level. They prove the page agent does not interfere and
+that the placement formula keeps its promise; they **cannot** prove what a real WebView, a real
+site player or a real finger does. That is §15.5.
+
+### 15.5 Device checklist - NOT performed, and why
+
+This environment has **no Shizuku, no root and no adb** (`env_status`: "Privileged shell ready:
+false; transport: none"). The CI APK cannot be installed, taps cannot be injected and another
+package's logcat cannot be read, so no item below has been verified on hardware. Do not treat any
+of them as passing.
+
+Install `app-debug` from run 47676571050 and walk this list; each line names what to look at if it
+fails.
+
+1. **YouTube inline** - play, speed menu, timestamp drag, captions, settings gear, page scroll.
+   Fail signal: a control needs two taps or ignores the first, so re-read item 2 of §15.3.
+2. **Fullscreen entry and exit** - the site's own fullscreen button, our close button, hardware
+   Back, re-enter twice. Fail signal: stuck landscape (item 6), blocked page (`pageCallback`).
+3. **First tap on a paused fullscreen video** - must resume through the site's own player and show
+   our pill. Fail signal: nothing happens, so the custom view is eating DOWN - check
+   `dispatchTouchEvent`.
+4. **Duplicate bars** - watch whether the site's bar and our pill are both visible and both
+   tappable. Fail signal: overlap means the site bar is taller than `max(56dp, 12 %)`; raise the
+   floor in `applyChromeGeometry`, do not add a second offset.
+5. **Gestures in C** - brightness on the left half, volume on the right half, horizontal seek with
+   the chrome hidden, HUD, lock, unlock, auto-hide after 3.2 s.
+6. **Inline gestures must do nothing** - drag over an inline player: the page scrolls or the site
+   gets its own gesture, 4Keeper changes nothing.
+7. **Orientation** - a landscape video rotates, a portrait video does not, exiting restores.
+8. **Tab switch while playing** - audio continues, the notification follows the tab, the toolbar
+   moves or hides, returning restores.
+9. **Background and return** - notification toggle, PiP on Home while a page video plays.
+10. **Regression sweep** - ad blocking, downloads sheet, yt-dlp probe, browser back, settings.
+
+### 15.6 Known limitations (unchanged or newly explicit)
+
+- **`MODE_NATIVE` does not exist.** C only hosts the site's own fullscreen view. Direct `.mp4` and
+  `.m3u8` playback still opens `VideoPlayerActivity`, which has its own gestures.
+- **The toolbar's fullscreen button is unreliable.** `requestFullscreen` from
+  `evaluateJavascript` has no user activation, so Blink refuses it and the button toasts "This page
+  does not allow fullscreen." The reliable door into C is the site's own fullscreen button. Part 2
+  §13.2 left the choice (drop the button vs build `MODE_NATIVE`) open; Part 3 kept the button and
+  the honest toast.
+- **We cannot measure the site's bar.** A bar taller than `max(56dp, 12 % of the picture)` will be
+  overlapped by our pill. No API reports it, and guessing harder is worse than a documented floor.
+- **The site's top chrome can still be overlapped** by our centred top pill (YouTube draws a back
+  arrow at the far left and icons at the far right, so the centre is the least harmful spot).
+- **Iframes and closed shadow roots** are invisible to the page agent, as before. A cross-origin
+  iframe that goes fullscreen is still hosted by C, but the session has no rect for it.
+- **PiP while C is open** is untested; it would mirror the fullscreen player into the PiP window.
+
+### 15.7 Verdict and next action
+
+- **Implementation: complete** for layers A, B and C in page mode, with the two Part 2 regressions
+  fixed and verified as far as this environment allows.
+- **Verification: incomplete.** §15.5 has ten items that only a device can answer.
+- **Status: NOT COMPLETE.** The handoff stays open.
+- **Exact next action:** install `app-debug` from run `47676571050`, run §15.5 in order, and record
+  each result here (pass/fail plus what was seen). If item 4 or item 5 fails, the fix belongs in
+  `applyChromeGeometry()` or `onInterceptTouchEvent()`, not in a new layer.

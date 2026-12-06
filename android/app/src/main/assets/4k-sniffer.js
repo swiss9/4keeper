@@ -158,12 +158,11 @@
       return button;
     }
 
-    var downloadBtn = pillButton('Download this media',
-      ['M12 4v10', 'M8 10l4 4 4-4', 'M5 19h14'], false, false);
     var playToggle = pillButton('Play or pause', ['M8 5v14l11-7.5z'], true, true);
     var pipBtn = pillButton('Picture in picture',
       ['M4 5h16v14H4z', 'M11 11h6v5h-6z'], false, false);
-    pill.appendChild(downloadBtn);
+    /* Playback controls only: the floating button is the one way into the
+     * download sheet, so the pill never shows a second download icon. */
     pill.appendChild(playToggle);
     pill.appendChild(pipBtn);
 
@@ -256,11 +255,6 @@
       else video.pause();
       setTimeout(paint, 120);
     };
-    downloadBtn.onclick = function (event) {
-      event.stopPropagation();
-      event.preventDefault();
-      openSheet();
-    };
     pipBtn.onclick = function (event) {
       event.stopPropagation();
       event.preventDefault();
@@ -295,6 +289,16 @@
       var shown = Math.min(r.bottom, window.innerHeight) - Math.max(r.top, 0);
       if (shown < Math.min(r.height, window.innerHeight) * 0.6) return null;
       return r;
+    }
+
+    /* Brightness and volume belong to a player that owns the screen. An inline
+     * player shares it with the page, so the same vertical drag there is a page
+     * scroll: that is what kept changing the volume while browsing for a video. */
+    function fullscreen(video) {
+      if (!video) return false;
+      var r = video.getBoundingClientRect();
+      return r.width >= window.innerWidth * 0.95 && r.height >= window.innerHeight * 0.85
+        && r.top <= 8;
     }
 
     function biggestVideo() {
@@ -344,17 +348,20 @@
       overlay.style.width = Math.round(r.width) + 'px';
       overlay.style.height = Math.round(r.height) + 'px';
       pill.style.top = Math.max(8, Math.round(top)) + 'px';
-      bindGestures(true);
+      bindGestures(fullscreen(video));
       syncFab();
       paint();
     }
 
-    /* The media button exists only when there is something to download: pages
-     * without a sniffed stream keep the screen free, so it never sits over a
-     * thumbnail and eats the tap that should open it. */
+    /* The sheet is reachable from one place only, so the floating button follows
+     * what the sheet itself would show: a stream, a <video>, or an extractable
+     * page. Pages with none of those keep the screen free. */
+    function hasMedia() {
+      return items.length > 0 || !!d.querySelector('video') || isYtdlp(location.href);
+    }
+
     function syncFab() {
-      var has = items.length > 0 && overlay.style.display !== 'block';
-      fab.style.display = has ? 'flex' : 'none';
+      fab.style.display = hasMedia() ? 'flex' : 'none';
     }
 
     /* Leaving the page or the app takes the overlay and any half-finished drag
@@ -397,6 +404,7 @@
       if (!touch) return;
       var video = biggestVideo();
       if (!video || video.paused || video.ended || d.visibilityState === 'hidden') return;
+      if (!fullscreen(video)) return;
       var box = video.getBoundingClientRect();
       if (touch.clientX < box.left || touch.clientX > box.right
         || touch.clientY < box.top || touch.clientY > box.bottom) return;
@@ -430,8 +438,12 @@
       var touch = event.touches && event.touches[0];
       if (!touch) return;
       var delta = touch.clientY - gesture.y;
-      if (!gesture.fired && Math.abs(delta) < 12) return;
-      gesture.fired = true;
+      if (!gesture.fired) {
+        /* A drag that is mostly sideways is a page swipe, not a level change. */
+        if (Math.abs(delta) < 12) return;
+        if (Math.abs(delta) < Math.abs(touch.clientX - gesture.x) * 1.2) return;
+        gesture.fired = true;
+      }
       /* The player owns this drag: the page must neither scroll nor see it. */
       event.stopPropagation();
       if (event.cancelable) event.preventDefault();
@@ -910,7 +922,7 @@
       /* Any site can carry media: a plain <video>, a stream the sniffer saw in
        * the network, or a page yt-dlp can extract. Not YouTube-only any more. */
       var page = !isYtBrowsePage();
-      if (!items.length && !d.querySelector('video') && !isYtdlp(location.href)) {
+      if (!hasMedia()) {
         fab.style.display = 'none';
         closeSheet();
         return;

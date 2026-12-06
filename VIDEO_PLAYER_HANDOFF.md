@@ -8,13 +8,13 @@ separate AI sessions. Verify every claim here against the repository before rely
 | Part | **3 of 3 — QA, refinement and final build** (the table below this one describes Part 2; §15 describes this session) |
 | Session date | 2026-12-06 |
 | Branch | `main` (Part 2's branch was already merged) |
-| Commits this session | `6fd37b5` (fullscreen chrome no longer covers the site's controls), `f1555b9` (landscape only for a landscape picture), then this handoff commit |
-| Source changes this session | 3 files modified, 0 added, 0 removed (see §15.3) |
-| Build run this session | **GitHub Actions `Build Android APK`, run `47676571050` on `f1555b9`: SUCCESS** (2m31s, artifact `app-debug`, 45.8 MB). Run `47676317332` on `6fd37b5` also **SUCCESS** |
-| Tests performed here | 4: javac type-check, page-agent browser harness 31/31, sniffer smoke 7/7, layout-math check 50/50 — see §15.4 |
-| Real-device tests | **NOT PERFORMED** — this environment has no Shizuku, root or adb, so the APK could not be installed or driven. See §15.5 |
+| Commits this session | `6fd37b5` (fullscreen chrome no longer covers the site's controls), `f1555b9` (landscape only for a landscape picture), `c0cf1d5` + `885a43b` (device pass 1 fixes), then this handoff commit |
+| Source changes this session | 5 files modified, 0 added, 0 removed (see §15.3 and §16.2) |
+| Build run this session | **GitHub Actions, run `47676571050` on `f1555b9`: SUCCESS**; run `47681736368` on `885a43b`: **SUCCESS**. Both produced the `app-debug` artifact |
+| Tests performed here | 5: javac type-check, page-agent browser harness 31/31, sniffer harness 10/10 (2 new drag checks), layout-math check 50/50, two CI APK builds - see §15.4 and §16.3 |
+| Real-device tests | **PERFORMED** by the user on the phone: 8 of 10 passed, 2 failed; both failures fixed in `885a43b` and awaiting re-test - see §16 |
 | Uncommitted at end of session | none |
-| Status | **Implementation complete; verification incomplete.** Not marked COMPLETE — see §15.7 |
+| Status | **Implementation complete; two device items pending re-test.** Not marked COMPLETE - see §16.5 |
 
 ### Part 2 session record (kept verbatim)
 
@@ -558,3 +558,95 @@ fails.
 - **Exact next action:** install `app-debug` from run `47676571050`, run §15.5 in order, and record
   each result here (pass/fail plus what was seen). If item 4 or item 5 fails, the fix belongs in
   `applyChromeGeometry()` or `onInterceptTouchEvent()`, not in a new layer.
+
+---
+
+## 16. Device pass 1 — the user's results and what they changed (commit `885a43b`)
+
+The APK from run `47676571050` was installed on the phone and the §15.5 list was run by the user.
+This is the first real-device evidence in the whole overhaul.
+
+### 16.1 Results as reported
+
+| # | Test | Result |
+|---|---|---|
+| 1 | YouTube inline playback | **PASS** |
+| 2 | Fullscreen entry and exit | **PASS** |
+| 3 | First tap on a paused video | **PASS** |
+| 4 | Duplicate control bars | **FAIL** — our pill sat on top of YouTube's fullscreen bar |
+| 5 | Fullscreen gestures | **PASS** |
+| 6 | Inline gestures | **PASS** |
+| 7 | Orientation | **PASS** |
+| 8 | Tab switching | **PASS** |
+| 9 | Background and return | **FAIL** — PiP showed a shrunken copy of the whole app |
+| 10 | Browser regression sweep | **PASS** |
+
+Four extra complaints came with the screenshots: the unlock button did not respond after locking;
+"This page does not allow fullscreen" appeared *while already fullscreen*; the floating pill should
+default to where a thumb rests and be movable; and the PiP button does not put the video in the
+window.
+
+### 16.2 Fixed in `885a43b`
+
+1. **Unlock was dead.** In the locked branch, `onInterceptTouchEvent` returned `false` for the DOWN
+   (so the unlock button received it) and `true` for every later action — which cancels the child's
+   stream and with it the click. Whatever the DOWN decides now stands for the whole gesture
+   (`lockedGrab`). The button is also opaque with a hairline and elevation instead of a dark ghost.
+2. **Duplicate bars.** The evidence settles the earlier debate: YouTube's fullscreen bar reaches up
+   to roughly two thirds of the picture, so **no bottom offset can clear it**. Both pills are now
+   stacked at the top of the picture (`max(content.top, insetTop) + 10dp`, then +52+8, then the
+   speed chips), the only strip that is reliably free. Nothing of ours goes near the bottom edge.
+3. **False "does not allow fullscreen" toast.** Video-element fullscreen (`webkitEnterFullscreen`)
+   leaves `document.fullscreenElement` null, so the session never reported fullscreen. The agent now
+   reports `webkitDisplayingFullscreen` as well, and the toolbar cancels the probe the moment the
+   session reports fullscreen.
+4. **Movable floats.** The inline pill defaults to the video's bottom-right and can be dragged
+   anywhere; the spot is stored as a fraction of the page in the `4k-player` preferences and
+   survives restarts and rotation. The download button does the same with pointer events and
+   `localStorage['4k.fab']`, and a drag never opens the sheet (the `fabMoved` guard).
+5. **PiP showed the app shell.** `setPipMode(true)` now hides the shell container, gives the tab
+   WebView the whole window and hides the floating pill; leaving PiP restores the shell and the
+   shell-reported bounds. The window now shows the page (with the video at the top), not a
+   shrunken address bar.
+6. Removing a drag also no longer leaves the pill pinned by the `dragMoved` guard.
+
+Files: `FullscreenVideoPlayer.java`, `InlineVideoToolbar.java`, `EmbeddedWebViewPlugin.java`,
+`assets/4k-session.js`, `assets/4k-sniffer.js`.
+
+### 16.3 Verification of `885a43b`
+
+| Check | Result |
+|---|---|
+| `javac` type-check, API 36 | clean |
+| Page-agent harness | **31/31** |
+| Sniffer harness, now including drag | **10/10** (new: a drag moves the button, the drag is remembered, a drag does not open the sheet) |
+| Chrome placement maths, rewritten for the top stack | **50/50** — the always-on stack stays on screen and clear of the bottom third of the picture |
+| `node --check` on both assets | clean |
+| CI `Build Android APK` run `47681736368` on `885a43b` | **SUCCESS** |
+
+### 16.4 What the device must answer next
+
+1. **#4 again** — enter YouTube fullscreen and confirm the site's bar is untouched and our two pills
+   sit at the top without covering CC / settings.
+2. **#9 again** — leave the app mid-video: the PiP window must show the page, not the shell; come
+   back and confirm the tabs and address bar return and the page keeps its bounds.
+3. **Lock / unlock** — lock, then tap the round unlock button at the left edge.
+4. **Dragged positions** — drag the inline pill and the download button, kill the app, relaunch;
+   both must come back where they were left.
+5. **Fullscreen toast** — with the fix, tapping our expand button on YouTube should still toast
+   (YouTube refuses a scripted request), but tapping the *site's* button must never toast.
+
+### 16.5 Status
+
+Implementation for the device-pass failures is complete and builds green. Two of the ten original
+device items (#4, #9) plus the four bug reports need one more pass on the phone; until they are
+recorded here the project stays **NOT COMPLETE**.
+
+Known limits after this pass:
+
+- The PiP window shows the page, so the video keeps whatever position and size the page gives it;
+  it is not a cropped, full-bleed video.
+- Our top pills sit over the top-centre of the picture. On a site that draws its own title or chips
+  there, they will be visually covered (never made untappable — taps still reach the page).
+- The speed chips, when opened, extend below the two pills and can touch a site bar on a very short
+  picture.

@@ -5431,6 +5431,11 @@ function attachUiListeners() {
     }, 0);
   });
   dom.urlInput.addEventListener('input', scheduleSuggestions);
+  dom.urlInput.addEventListener('blur', () => {
+    /* A cleared field kept showing "Search or enter address" over a page that
+     * was still open: put the page's own URL back when the field is empty. */
+    if (!dom.urlInput.value.trim()) syncActiveTabUi();
+  });
   dom.urlInput.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {
       event.preventDefault();

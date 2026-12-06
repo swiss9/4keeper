@@ -491,6 +491,9 @@ public class EmbeddedWebViewPlugin extends Plugin {
         public boolean onTouch(View target, MotionEvent event) {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
+                    /* Cleared here too: a page that never reported the end of its
+                     * gesture must not disable pull-to-refresh for good. */
+                    pageGestureActive = false;
                     startX = event.getX();
                     startY = event.getY();
                     pullDistance = 0f;
@@ -498,6 +501,10 @@ public class EmbeddedWebViewPlugin extends Plugin {
                     armed = tracking && !view.canScrollVertically(-1) && view.getScrollY() <= 0;
                     return false;
                 case MotionEvent.ACTION_MOVE:
+                    if (pageGestureActive) {
+                        reset();
+                        return false;
+                    }
                     if (!tracking || !armed) return false;
                     if (event.getPointerCount() > 1) {
                         reset();
@@ -512,6 +519,10 @@ public class EmbeddedWebViewPlugin extends Plugin {
                     pullDistance = Math.max(pullDistance, dy);
                     return false;
                 case MotionEvent.ACTION_UP:
+                    if (pageGestureActive) {
+                        reset();
+                        return false;
+                    }
                     boolean reload = tracking && armed
                         && pullDistance > dp(THRESHOLD_DP)
                         && !view.canScrollVertically(-1);
@@ -599,6 +610,10 @@ public class EmbeddedWebViewPlugin extends Plugin {
     private volatile long engineBlockCalls;
     private volatile String lastBlockedUrl = "";
     private volatile boolean doNotTrack = true;
+
+    /* The page's player gesture owns the drag: the pull-to-refresh listener must
+     * not reload the page under it. Set from the page on touchstart. */
+    private volatile boolean pageGestureActive;
     private final OkHttpClient proxyClient = new OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
@@ -1244,6 +1259,13 @@ public class EmbeddedWebViewPlugin extends Plugin {
                 return;
             }
             playYtdlpPage(url);
+        }
+
+        /* The page claims this drag for its brightness/volume gesture. */
+        @JavascriptInterface
+        public void gestureActive(boolean active, String token) {
+            if (!secretToken.equals(token)) return;
+            pageGestureActive = active;
         }
 
         /* Would the filter block this URL? The page asks before it hides a slot

@@ -361,6 +361,7 @@
      * with it, so nothing keeps steering the phone from a hidden page. */
     function asleep() {
       gesture = null;
+      claimGesture(false);
       bindGestures(false);
       hud.style.opacity = '0';
       if (hudTimer) {
@@ -412,6 +413,16 @@
         fired: false,
         level: left ? dimLevel : (typeof video.volume === 'number' ? video.volume : 1)
       };
+      /* The app pulls to refresh on a downward drag at the top of the page,
+       * which is exactly what this gesture looks like from the native side. */
+      claimGesture(true);
+    }
+
+    function claimGesture(active) {
+      try {
+        window.FourKeeperHost.gestureActive(active, tk);
+      } catch (e) {
+      }
     }
 
     function onGestureMove(event) {
@@ -436,8 +447,14 @@
       }
     }
 
-    function onGestureEnd() {
+    function onGestureEnd(event) {
+      /* A claimed drag is not a tap: letting the page see the release is what
+       * made players react (double-tap speed, pause) after a brightness pull. */
+      if (gesture && gesture.fired && event) {
+        event.stopPropagation();
+      }
       gesture = null;
+      claimGesture(false);
     }
 
     /* Bound only while the controls are on screen, so pages that never show a

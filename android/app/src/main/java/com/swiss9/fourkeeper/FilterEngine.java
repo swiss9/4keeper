@@ -648,14 +648,16 @@ public final class FilterEngine {
         final int notTypeMask;
         /** Pattern is nothing but wildcards, so its type is all it says. */
         final boolean wildcardOnly;
+        /** $popup/$document/... only: never a sub-resource block. */
+        final boolean nonNetwork;
         final int party;
         final String[] domains;
         final String[] notDomains;
 
         private Rule(char[] pattern, boolean exception, String keyword, boolean indexed,
                      boolean domainAnchor, boolean startAnchor, boolean endAnchor, boolean plain,
-                     int typeMask, int notTypeMask, boolean wildcardOnly, int party,
-                     String[] domains, String[] notDomains) {
+                     int typeMask, int notTypeMask, boolean wildcardOnly, boolean nonNetwork,
+                     int party, String[] domains, String[] notDomains) {
             this.pattern = pattern;
             this.exception = exception;
             this.keyword = keyword;
@@ -667,6 +669,7 @@ public final class FilterEngine {
             this.typeMask = typeMask;
             this.notTypeMask = notTypeMask;
             this.wildcardOnly = wildcardOnly;
+            this.nonNetwork = nonNetwork;
             this.party = party;
             this.domains = domains;
             this.notDomains = notDomains;
@@ -762,7 +765,7 @@ public final class FilterEngine {
             else scratch.reset();
             return new Rule(pattern, exception, keyword, indexed, domainAnchor, startAnchor,
                 endAnchor, plain, scratch.typeMask, scratch.notTypeMask, wildcardOnly,
-                scratch.party, scratch.domains, scratch.notDomains);
+                scratch.nonNetwork, scratch.party, scratch.domains, scratch.notDomains);
         }
 
         private static boolean isLowerCase(String text) {
@@ -775,6 +778,12 @@ public final class FilterEngine {
 
         boolean matches(char[] url, int type, int hostStart, int hostEnd,
                         String host, String documentHost) {
+            /* `.com./$popup,domain=pornhub.com` is an EasyList popunder rule,
+             * but matching it against sub-resources blocked every third-party
+             * stylesheet, script and image on pornhub. A rule that names only
+             * popup, document, websocket or a cosmetic option says nothing
+             * about the requests the WebView hands us. */
+            if (nonNetwork && typeMask == 0 && notTypeMask == 0) return false;
             /* The request kind is usually unknown: the WebView reports no type
              * and most URLs carry no extension. A typed rule still applies to
              * such a request, except when its pattern is only wildcards —
@@ -829,6 +838,7 @@ public final class FilterEngine {
         private static final class Options {
             int typeMask;
             int notTypeMask;
+            boolean nonNetwork;
             int party = PARTY_ANY;
             String[] domains;
             String[] notDomains;
@@ -836,6 +846,7 @@ public final class FilterEngine {
             void reset() {
                 typeMask = 0;
                 notTypeMask = 0;
+                nonNetwork = false;
                 party = PARTY_ANY;
                 domains = null;
                 notDomains = null;
@@ -891,10 +902,15 @@ public final class FilterEngine {
                 } else if (is(line, from, nameEnd, "object") || is(line, from, nameEnd, "other")
                     || is(line, from, nameEnd, "ping")) {
                     type(T_OTHER, negated);
+                } else if (is(line, from, nameEnd, "popup")
+                    || is(line, from, nameEnd, "document")
+                    || is(line, from, nameEnd, "websocket")
+                    || is(line, from, nameEnd, "elemhide")
+                    || is(line, from, nameEnd, "generichide")
+                    || is(line, from, nameEnd, "specifichide")
+                    || is(line, from, nameEnd, "csp")) {
+                    nonNetwork = true;
                 }
-                /* $popup, $websocket, $generichide, $csp and newer: accepted,
-                 * and the rule keeps matching. A URL alone cannot tell those
-                 * request kinds apart. */
             }
 
             private void domains(String line, int from, int to) {

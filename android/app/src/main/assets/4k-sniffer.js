@@ -348,7 +348,7 @@
       overlay.style.width = Math.round(r.width) + 'px';
       overlay.style.height = Math.round(r.height) + 'px';
       pill.style.top = Math.max(8, Math.round(top)) + 'px';
-      bindGestures(fullscreen(video));
+      bindGestures(true);
       syncFab();
       paint();
     }
@@ -367,8 +367,7 @@
     /* Leaving the page or the app takes the overlay and any half-finished drag
      * with it, so nothing keeps steering the phone from a hidden page. */
     function asleep() {
-      gesture = null;
-      claimGesture(false);
+      dropGesture();
       bindGestures(false);
       hud.style.opacity = '0';
       if (hudTimer) {
@@ -392,19 +391,21 @@
      * tap: a touch on the player still reaches the site's own controls with a
      * real, trusted event (a synthetic click is ignored by YouTube and friends,
      * which is what made the first tap look dead). Only a vertical drag that
-     * starts on the playing video is claimed, and only after it moves. */
+     * starts on the playing video is claimed: at once when the player fills the
+     * screen, otherwise only after a short hold, so a scroll over a video stays
+     * a scroll. */
     var gesture = null;
     var hudTimer = null;
+    var holdTimer = null;
     var gestureBound = false;
 
     function onGestureStart(event) {
-      gesture = null;
+      dropGesture();
       if (overlay.style.display !== 'block') return;
       var touch = event.touches && event.touches[0];
       if (!touch) return;
       var video = biggestVideo();
       if (!video || video.paused || video.ended || d.visibilityState === 'hidden') return;
-      if (!fullscreen(video)) return;
       var box = video.getBoundingClientRect();
       if (touch.clientX < box.left || touch.clientX > box.right
         || touch.clientY < box.top || touch.clientY > box.bottom) return;
@@ -418,12 +419,30 @@
         y: touch.clientY,
         left: left,
         height: Math.max(200, box.height),
+        /* A fullscreen player leaves nothing to scroll, so it can claim the drag
+         * at once. In the page the same drag is normally a scroll, so the finger
+         * has to rest first: moving before the hold ends scrolls the page. */
+        armed: fullscreen(video),
         fired: false,
         level: left ? dimLevel : (typeof video.volume === 'number' ? video.volume : 1)
       };
+      if (!gesture.armed) {
+        holdTimer = setTimeout(function () {
+          holdTimer = null;
+          if (gesture) gesture.armed = true;
+        }, 180);
+      }
+    }
+
+    function dropGesture() {
+      if (holdTimer) {
+        clearTimeout(holdTimer);
+        holdTimer = null;
+      }
+      gesture = null;
       /* The app pulls to refresh on a downward drag at the top of the page,
        * which is exactly what this gesture looks like from the native side. */
-      claimGesture(true);
+      claimGesture(false);
     }
 
     function claimGesture(active) {
@@ -438,11 +457,17 @@
       var touch = event.touches && event.touches[0];
       if (!touch) return;
       var delta = touch.clientY - gesture.y;
+      if (!gesture.armed) {
+        /* The page owns this touch: it is scrolling, not changing a level. */
+        if (Math.abs(delta) > 10 || Math.abs(touch.clientX - gesture.x) > 10) dropGesture();
+        return;
+      }
       if (!gesture.fired) {
         /* A drag that is mostly sideways is a page swipe, not a level change. */
         if (Math.abs(delta) < 12) return;
         if (Math.abs(delta) < Math.abs(touch.clientX - gesture.x) * 1.2) return;
         gesture.fired = true;
+        claimGesture(true);
       }
       /* The player owns this drag: the page must neither scroll nor see it. */
       event.stopPropagation();
@@ -465,8 +490,7 @@
       if (gesture && gesture.fired && event) {
         event.stopPropagation();
       }
-      gesture = null;
-      claimGesture(false);
+      dropGesture();
     }
 
     /* Bound only while the controls are on screen, so pages that never show a
@@ -479,7 +503,7 @@
       d[method]('touchmove', onGestureMove, { capture: true, passive: false });
       d[method]('touchend', onGestureEnd, { capture: true, passive: true });
       d[method]('touchcancel', onGestureEnd, { capture: true, passive: true });
-      if (!on) gesture = null;
+      if (!on) dropGesture();
     }
 
     /* The page's own element, so a video playing in another app keeps its

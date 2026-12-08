@@ -4448,9 +4448,9 @@ html.page-behind .browser {
 
 /* ----------------------------------------------------------- Onboarding */
 
-/* First launch only. Full-screen black column: logo and copy at the top, the two
- * permissions in the middle, the one action at the bottom. The Android
- * permission dialogs start from the Continue tap and never before it. */
+/* First launch only. Full-screen black column: logo and copy at the top, one row
+ * per permission in the middle, the action at the bottom. Each row is a step the
+ * user turns on; Continue unlocks once both are on. */
 .onboarding {
   position: fixed;
   inset: 0;
@@ -4464,6 +4464,8 @@ html.page-behind .browser {
   /* 24px sides, 80px at the bottom: the button clears the navigation bar. */
   padding: 24px 24px calc(80px + env(safe-area-inset-bottom, 0px));
   background: #000;
+  /* Short screens scroll instead of pushing the button off the edge. */
+  overflow-y: auto;
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.24s ease;
@@ -4527,7 +4529,33 @@ html.page-behind .browser {
   display: flex;
   align-items: center;
   gap: 12px;
+  width: 100%;
+  min-height: 58px;
   padding: 13px 14px;
+  border: 0;
+  background: none;
+  color: #fff;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.onboarding-row:active {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+/* Granted: the row has nothing left to ask for. */
+.onboarding-row[data-on="1"] {
+  cursor: default;
+}
+
+.onboarding-row:focus-visible,
+.onboarding-btn:focus-visible,
+.onboarding-skip:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
 }
 
 .onboarding-row + .onboarding-row {
@@ -4547,7 +4575,26 @@ html.page-behind .browser {
 }
 
 .onboarding-row-text {
+  flex: 1 1 auto;
   min-width: 0;
+}
+
+/* Toggle look: outlined "Allow" until granted, then a solid white "On". */
+.onboarding-row-state {
+  flex: 0 0 auto;
+  padding: 5px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 999px;
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.onboarding-row[data-on="1"] .onboarding-row-state {
+  border-color: #fff;
+  background: #fff;
+  color: #000;
 }
 
 .onboarding-row-title {
@@ -4563,6 +4610,13 @@ html.page-behind .browser {
   font-size: 12px;
   line-height: 1.35;
   color: #a1a1aa;
+}
+
+.onboarding-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
 }
 
 .onboarding-btn {
@@ -4582,6 +4636,33 @@ html.page-behind .browser {
 .onboarding-btn:active {
   transform: scale(0.98);
   opacity: 0.85;
+}
+
+/* Locked until both permissions are on. */
+.onboarding-btn[disabled] {
+  background: rgba(255, 255, 255, 0.16);
+  color: #a1a1aa;
+  cursor: default;
+}
+
+.onboarding-btn[disabled]:active {
+  transform: none;
+  opacity: 1;
+}
+
+.onboarding-skip {
+  min-height: 44px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: #a1a1aa;
+  font: 500 15px var(--font);
+  cursor: pointer;
+}
+
+.onboarding-skip:active {
+  color: #fff;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -5617,52 +5617,75 @@ public class EmbeddedWebViewPlugin extends Plugin {
         call.resolve(result);
     }
 
-    /** Onboarding only: the storage and notification grants are asked after the
-     * user taps Continue, never on launch. Resolves immediately; Android shows
-     * its own dialogs and the app works without either grant. */
+    private boolean notificationsGranted(Activity activity) {
+        return Build.VERSION.SDK_INT < 33
+            || activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+            == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean storageGranted(Activity activity) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return Environment.isExternalStorageManager();
+        }
+        return activity.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /** Onboarding only: which startup grants are already on, so the rows can show
+     * it before anything is asked for. */
     @PluginMethod
-    public void requestStartupPermissions(PluginCall call) {
-        final Activity activity = getActivity();
+    public void startupPermissionStatus(PluginCall call) {
+        Activity activity = getActivity();
         if (activity == null) {
             call.reject("The app is not in the foreground.");
             return;
         }
-        if (Build.VERSION.SDK_INT >= 33
-            && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED) {
-            activity.requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, 4110);
+        JSObject result = new JSObject();
+        result.put("notifications", notificationsGranted(activity));
+        result.put("storage", storageGranted(activity));
+        call.resolve(result);
+    }
+
+    /** Onboarding only: one grant per call, straight from its row. Resolves at
+     * once; Android shows its own dialog and the page re-reads the status. */
+    @PluginMethod
+    public void requestStartupPermission(PluginCall call) {
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("The app is not in the foreground.");
+            return;
         }
-        /* The storage screen is a full activity; opening it in the same frame as
-         * the notification dialog made Android drop the dialog. */
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
-            try {
+        String which = call.getString("which", "");
+        if ("notifications".equals(which)) {
+            if (!notificationsGranted(activity)) {
+                activity.requestPermissions(
+                    new String[] { Manifest.permission.POST_NOTIFICATIONS }, 4110);
+            }
+        } else if ("storage".equals(which)) {
+            if (!storageGranted(activity)) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    if (!Environment.isExternalStorageManager()) {
+                    try {
                         activity.startActivity(new Intent(
                             Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                             Uri.parse("package:" + activity.getPackageName())
                         ));
+                    } catch (Exception error) {
+                        /* Some builds only answer the generic all-files list. */
+                        try {
+                            activity.startActivity(
+                                new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                        } catch (Exception ignored) {
+                            Log.w(TAG, "Could not ask for storage access", error);
+                        }
                     }
-                } else if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
+                } else {
                     activity.requestPermissions(
                         new String[] { Manifest.permission.WRITE_EXTERNAL_STORAGE }, 4100);
                 }
-            } catch (Exception error) {
-                Log.w(TAG, "Could not ask for storage access", error);
             }
-        }, 900);
-        call.resolve();
-    }
-
-    /** Android 13+ needs a runtime grant before the app may show notifications. */
-    @PluginMethod
-    public void requestNotificationPermission(PluginCall call) {
-        if (Build.VERSION.SDK_INT >= 33) {
-            Activity activity = getActivity();
-            if (activity != null
-                && activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                activity.requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, 4110);
-            }
+        } else {
+            call.reject("Unknown permission: " + which);
+            return;
         }
         call.resolve();
     }

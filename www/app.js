@@ -6694,34 +6694,89 @@ async function boot() {
 /* --------------------------------------------------------------- Onboarding */
 
 /* First launch only, and the only place Android permissions are asked for:
- * nothing on launch touches notifications or storage any more. */
+ * nothing on launch touches notifications or storage any more. Each row is one
+ * step; Continue stays locked until both report "on". */
+const ONBOARDING_STEPS = [
+  { key: 'storage', row: 'onboardStorage' },
+  { key: 'notifications', row: 'onboardNotifications' }
+];
+let onboardingTimer = 0;
+
+function onboardingRows() {
+  return ONBOARDING_STEPS.map((step) => ({ step, row: $(step.row) })).filter(
+    (entry) => entry.row
+  );
+}
+
+/* The permission dialog and the storage screen take the user out of the app, so
+ * this also runs on a timer while the overlay is open and when it comes back. */
+async function refreshOnboarding() {
+  let status;
+  try {
+    status = await callPlugin('startupPermissionStatus');
+  } catch (error) {
+    /* No native side to read (older APK or a browser preview): never leave the
+     * user locked behind a disabled Continue. */
+    const button = $('onboardingContinue');
+    if (button) button.disabled = false;
+    return;
+  }
+  let ready = true;
+  onboardingRows().forEach(({ step, row }) => {
+    const on = !!(status && status[step.key]);
+    if (!on) ready = false;
+    row.setAttribute('data-on', on ? '1' : '0');
+    const state = row.querySelector('.onboarding-row-state');
+    if (state) state.textContent = on ? 'On' : 'Allow';
+  });
+  const button = $('onboardingContinue');
+  if (button) button.disabled = !ready;
+}
+
 function maybeShowOnboarding() {
   const screen = $('onboardingScreen');
   if (!screen) return;
-  if (localStorage.getItem('4k.onboarded') === '1') return;
+  try {
+    if (localStorage.getItem('4k.onboarded') === '1') return;
+  } catch (error) {
+    /* Private mode: show it again rather than failing to start. */
+  }
   screen.classList.add('open');
   screen.setAttribute('aria-hidden', 'false');
+  refreshOnboarding();
+  window.clearInterval(onboardingTimer);
+  onboardingTimer = window.setInterval(refreshOnboarding, 1000);
 }
 
-async function finishOnboarding() {
+function closeOnboarding() {
   const screen = $('onboardingScreen');
-  localStorage.setItem('4k.onboarded', '1');
+  window.clearInterval(onboardingTimer);
+  onboardingTimer = 0;
   if (screen) {
     screen.classList.remove('open');
     screen.setAttribute('aria-hidden', 'true');
   }
   try {
-    /* The notification dialog opens over the app, so the overlay closes first. */
-    await callPlugin('requestStartupPermissions');
+    localStorage.setItem('4k.onboarded', '1');
   } catch (error) {
-    /* The app's own Download folder still works without the storage grant. */
+    /* Nothing to do: the app still works without the flag. */
   }
 }
 
 function attachOnboarding() {
+  onboardingRows().forEach(({ step, row }) => {
+    row.addEventListener('click', () => {
+      if (row.getAttribute('data-on') === '1') return;
+      callPlugin('requestStartupPermission', { which: step.key }).catch(() => {});
+    });
+  });
   const button = $('onboardingContinue');
-  if (!button) return;
-  button.addEventListener('click', finishOnboarding);
+  if (button) button.addEventListener('click', closeOnboarding);
+  const skip = $('onboardingSkip');
+  if (skip) skip.addEventListener('click', closeOnboarding);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && onboardingTimer) refreshOnboarding();
+  });
 }
 
 bootPromise = boot();

@@ -1471,23 +1471,25 @@ public class EmbeddedWebViewPlugin extends Plugin {
         executor.execute(() -> {
             String stream = null;
             /* NewPipeExtractor first: it answers with a direct stream URL for the
-             * sites it knows, and yt-dlp's YouTube client is the part that broke. */
-            if (NewPipeDownloader.isSupported(page)) {
-                String direct = NewPipeDownloader.playUrl(page);
-                if (direct == null) {
-                    try {
+             * sites it knows, and yt-dlp's YouTube client is the part that broke.
+             * Catches Throwable: a missing runtime API surfaces as an Error, and
+             * an uncaught one on this thread kills the whole app. */
+            try {
+                if (NewPipeDownloader.isSupported(page)) {
+                    String direct = NewPipeDownloader.playUrl(page);
+                    if (direct == null) {
                         NewPipeDownloader.extractStreams(page);
                         direct = NewPipeDownloader.playUrl(page);
-                    } catch (Exception error) {
-                        Log.w(TAG, "NewPipe play extraction failed: " + page, error);
                     }
+                    if (direct != null) {
+                        Log.d(TAG, "NewPipe player url: " + direct);
+                        openPlayer(direct, "video");
+                        return;
+                    }
+                    Log.d(TAG, "NewPipe has no muxed stream for " + page + ", using yt-dlp");
                 }
-                if (direct != null) {
-                    Log.d(TAG, "NewPipe player url: " + direct);
-                    openPlayer(direct, "video");
-                    return;
-                }
-                Log.d(TAG, "NewPipe has no muxed stream for " + page + ", using yt-dlp");
+            } catch (Throwable error) {
+                Log.w(TAG, "NewPipe play extraction failed: " + page, error);
             }
             try {
                 toast("Extracting stream\u2026");
@@ -4382,10 +4384,10 @@ public class EmbeddedWebViewPlugin extends Plugin {
 
     /* NewPipe's formats, or an empty list when it cannot serve this page. */
     private JSArray newPipeFormats(String url) {
-        if (!NewPipeDownloader.isSupported(url)) return new JSArray();
         try {
+            if (!NewPipeDownloader.isSupported(url)) return new JSArray();
             return new JSArray(NewPipeDownloader.extractStreams(url).toString());
-        } catch (Exception error) {
+        } catch (Throwable error) {
             Log.w(TAG, "NewPipe extraction failed: " + url, error);
             return new JSArray();
         }

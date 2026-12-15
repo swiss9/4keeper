@@ -35,8 +35,11 @@ android {
         }
     }
     compileOptions {
-        /* NewPipeExtractor uses List.of() and other Java 9+ collection helpers,
-         * which only exist from API 30 on. Desugaring back-ports them. */
+        /* NewPipeExtractor and its dependencies use List.of() and other Java 9+
+         * helpers, and URLEncoder.encode(String, Charset) from Java 10, which
+         * Android only has from API 30/33 on. The plain desugar library leaves
+         * URLEncoder alone, so the extractor dies with NoSuchMethodError the
+         * moment it touches YouTube. The _nio variant back-ports that too. */
         coreLibraryDesugaringEnabled true
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
@@ -70,7 +73,7 @@ dependencies {
     implementation 'io.github.junkfood02.youtubedl-android:ffmpeg:0.17.2'
     /* YouTube, SoundCloud, PeerTube, Bandcamp and MediaCCC without yt-dlp. */
     implementation 'com.github.TeamNewPipe:NewPipeExtractor:v0.27.1'
-    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs_nio:2.1.5'
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"

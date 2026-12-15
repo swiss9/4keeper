@@ -673,10 +673,13 @@
         aria-describedby="onboardingText"
       >
         <div class="onboarding-head">
-          <img src="assets/logo.png" class="onboarding-icon" alt="" width="72" height="72" />
+          <span class="onboarding-hero">
+            <img src="assets/logo.png" class="onboarding-icon" alt="" width="76" height="76" />
+          </span>
+          <p class="onboarding-eyebrow">First-time setup</p>
           <h1 id="onboardingTitle" class="onboarding-title">Welcome to 4Keeper</h1>
           <p id="onboardingText" class="onboarding-text">
-            Turn on both permissions below, then continue.
+            Two quick permissions and you're ready to download.
           </p>
         </div>
         <div class="onboarding-rows">
@@ -709,6 +712,7 @@
         </div>
         <div class="onboarding-actions">
           <button id="onboardingContinue" class="onboarding-btn" type="button" disabled>Continue</button>
+          <p class="onboarding-hint" aria-live="polite">Turn on both permissions to continue.</p>
           <button id="onboardingSkip" class="onboarding-skip" type="button">Not now</button>
         </div>
       </section>

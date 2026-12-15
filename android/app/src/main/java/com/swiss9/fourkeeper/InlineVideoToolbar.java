@@ -149,7 +149,7 @@ final class InlineVideoToolbar extends FrameLayout implements VideoSession.Obser
     @Override
     public boolean onInterceptTouchEvent(MotionEvent event) {
         if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
-            dragging = inside(pill, event);
+            dragging = visible && pill.getVisibility() == VISIBLE && inside(pill, event);
             dragMoved = false;
             downX = event.getX();
             downY = event.getY();
@@ -171,6 +171,9 @@ final class InlineVideoToolbar extends FrameLayout implements VideoSession.Obser
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        /* A DOWN outside the pill belongs to the page underneath: consuming it
+         * here is what left every button behind the overlay dead. */
+        if (!dragging) return false;
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_MOVE:
                 pill.setX(limit(event.getX() - downX + startX, getWidth() - pill.getWidth()));

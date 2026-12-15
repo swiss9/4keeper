@@ -650,3 +650,48 @@ Known limits after this pass:
   there, they will be visually covered (never made untappable — taps still reach the page).
 - The speed chips, when opened, extend below the two pills and can touch a site bar on a very short
   picture.
+
+---
+
+## 17. Device pass 2: onboarding buttons dead, onboarding restyled
+
+### 17.1 Root cause
+
+`InlineVideoToolbar` is a full-screen `FrameLayout` added to `android.R.id.content` at plugin load and
+brought to front by `refreshToolbar()`. Commit `885a43b` added drag support with an `onTouchEvent`
+that returned `true` for every action, including the `ACTION_DOWN` that lands outside the pill. A
+`ViewGroup` whose `onTouchEvent` consumes `DOWN` becomes the touch target for the whole gesture, so
+every tap on the app — starting with the first-launch onboarding buttons — was swallowed before the
+WebView saw it. The JS-side onboarding fixes in `e61e758` could never help.
+
+### 17.2 Fix
+
+- `onInterceptTouchEvent`: `dragging` is only true when the pill is actually visible and the `DOWN`
+  is inside it.
+- `onTouchEvent`: returns `false` when `dragging` is false, so a tap outside the pill falls through
+  to the page underneath. The pill's own buttons and its drag behaviour are unchanged.
+
+### 17.3 Onboarding UI
+
+Same IDs and same JS contract (`data-on`, `.onboarding-row-state`, `onboardingContinue`,
+`onboardingSkip`). Markup gained an eyebrow, a hero wrapper for the logo and a `.onboarding-hint`
+under Continue that CSS shows only while the button is disabled. `styles.css` onboarding block was
+replaced: radial top glow, centred logo + rows group, 20px card, white "Allow" pill that flips to a
+green tick "On", white Continue, disabled Continue with a grey hint that explains the lock.
+Checked in the browser preview at phone width in both states.
+
+### 17.4 Verification
+
+| Check | Result |
+|---|---|
+| `node --check www/app.js` | clean |
+| CSS brace balance | 0 |
+| Browser preview, phone width (Allow + On states) | layout correct |
+| Java compile | **not run** — no JDK/D8 in the phone userspace; relies on CI `Build Android APK` |
+
+### 17.5 Still to confirm on the phone
+
+1. First launch: tap Storage "Allow" → Android opens the all-files access page; back → row flips to
+   "On"; Continue unlocks once both rows are green.
+2. Dashboard and browser taps respond again (this was the same touch-swallow bug).
+3. With a video playing, the inline pill still drags and its three buttons still work.

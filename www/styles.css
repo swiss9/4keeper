@@ -4448,22 +4448,23 @@ html.page-behind .browser {
 
 /* ----------------------------------------------------------- Onboarding */
 
-/* First launch only. Full-screen black column: logo and copy at the top, one row
- * per permission in the middle, the action at the bottom. Each row is a step the
- * user turns on; Continue unlocks once both are on. */
+/* First launch only. Full-screen column: logo and copy above, one row per
+ * permission as a tappable step, actions pinned low. Each row turns itself on;
+ * Continue stays locked until both report on and its hint says why. */
 .onboarding {
   position: fixed;
   inset: 0;
   z-index: 130;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
   height: 100vh;
   height: 100dvh;
   box-sizing: border-box;
-  /* 24px sides, 80px at the bottom: the button clears the navigation bar. */
-  padding: 24px 24px calc(80px + env(safe-area-inset-bottom, 0px));
-  background: #000;
+  padding: calc(24px + env(safe-area-inset-top, 0px)) 22px calc(20px + env(safe-area-inset-bottom, 0px));
+  background:
+    radial-gradient(120% 60% at 50% 0%, #1b1b22 0%, rgba(9, 9, 11, 0) 62%),
+    #09090b;
+  color: #fff;
   /* Short screens scroll instead of pushing the button off the edge. */
   overflow-y: auto;
   opacity: 0;
@@ -4480,31 +4481,68 @@ html.page-behind .browser {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  justify-content: space-between;
-  gap: 24px;
+  gap: 26px;
   width: 100%;
-  max-width: 520px;
+  max-width: 460px;
   margin: 0 auto;
   box-sizing: border-box;
   text-align: left;
-  color: #fff;
+  transform: translateY(14px);
+  transition: transform 0.34s cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
-/* The shield: logo.png already carries its own #09090b tile. */
+.onboarding.open .onboarding-card {
+  transform: none;
+}
+
+/* Auto margins on both ends: logo + rows sit as one centered group and the
+ * actions settle near the thumb, instead of a dead hole in the middle. */
+.onboarding-head {
+  margin-top: auto;
+}
+
+.onboarding-hero {
+  position: relative;
+  display: inline-flex;
+  width: 76px;
+  height: 76px;
+  margin-bottom: 22px;
+}
+
+/* Soft halo so the tile does not look pasted on the black. */
+.onboarding-hero::before {
+  content: "";
+  position: absolute;
+  inset: -22px;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(250, 250, 250, 0.14), rgba(250, 250, 250, 0));
+}
+
 .onboarding-icon {
+  position: relative;
   display: block;
-  width: 72px;
-  height: 72px;
-  margin-bottom: 20px;
-  border-radius: 20px;
-  background: #09090b;
+  width: 76px;
+  height: 76px;
+  border-radius: 22px;
+  background: #101013;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 18px 40px rgba(0, 0, 0, 0.55);
+}
+
+.onboarding-eyebrow {
+  margin: 0 0 9px;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #71717a;
 }
 
 .onboarding-title {
-  margin: 0 0 10px;
-  font-size: 30px;
+  margin: 0 0 9px;
+  font-size: 32px;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  line-height: 1.08;
+  letter-spacing: -0.03em;
   color: #fff;
 }
 
@@ -4515,23 +4553,22 @@ html.page-behind .browser {
   color: #a1a1aa;
 }
 
-/* Grouped rows with hairlines, the way iOS lists settings. */
 .onboarding-rows {
   display: flex;
   flex-direction: column;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.045);
   overflow: hidden;
 }
 
 .onboarding-row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   width: 100%;
-  min-height: 58px;
-  padding: 13px 14px;
+  min-height: 72px;
+  padding: 15px 16px;
   border: 0;
   background: none;
   color: #fff;
@@ -4540,10 +4577,11 @@ html.page-behind .browser {
   cursor: pointer;
   -webkit-appearance: none;
   appearance: none;
+  transition: background 0.16s ease;
 }
 
 .onboarding-row:active {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.07);
 }
 
 /* Granted: the row has nothing left to ask for. */
@@ -4551,7 +4589,15 @@ html.page-behind .browser {
   cursor: default;
 }
 
-.onboarding-row:focus-visible,
+.onboarding-row[data-on="1"]:active {
+  background: none;
+}
+
+.onboarding-row:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: -3px;
+}
+
 .onboarding-btn:focus-visible,
 .onboarding-skip:focus-visible {
   outline: 2px solid #fff;
@@ -4559,7 +4605,7 @@ html.page-behind .browser {
 }
 
 .onboarding-row + .onboarding-row {
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .onboarding-row-icon {
@@ -4567,11 +4613,17 @@ html.page-behind .browser {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 9px;
-  background: rgba(255, 255, 255, 0.08);
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.07);
   color: #fff;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.onboarding-row[data-on="1"] .onboarding-row-icon {
+  background: rgba(74, 222, 128, 0.14);
+  color: #4ade80;
 }
 
 .onboarding-row-text {
@@ -4579,69 +4631,89 @@ html.page-behind .browser {
   min-width: 0;
 }
 
-/* Toggle look: outlined "Allow" until granted, then a solid white "On". */
+/* The pill is also the call to action: solid white "Allow" while the grant is
+ * pending, a green tick once it is on. */
 .onboarding-row-state {
   flex: 0 0 auto;
-  padding: 5px 12px;
-  border: 1px solid rgba(255, 255, 255, 0.24);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 9px 18px;
+  border: 1px solid #fff;
   border-radius: 999px;
-  color: #fff;
-  font-size: 12.5px;
+  background: #fff;
+  color: #09090b;
+  font-size: 13px;
   font-weight: 600;
   transition: background 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 
+.onboarding-row:active:not([data-on="1"]) .onboarding-row-state {
+  background: #e4e4e7;
+  border-color: #e4e4e7;
+}
+
 .onboarding-row[data-on="1"] .onboarding-row-state {
-  border-color: #fff;
-  background: #fff;
-  color: #000;
+  border-color: rgba(74, 222, 128, 0.36);
+  background: rgba(74, 222, 128, 0.14);
+  color: #4ade80;
+}
+
+.onboarding-row[data-on="1"] .onboarding-row-state::before {
+  content: "\2713";
 }
 
 .onboarding-row-title {
   display: block;
-  font-size: 15px;
+  font-size: 15.5px;
   font-weight: 600;
+  letter-spacing: -0.01em;
   color: #fff;
 }
 
 .onboarding-row-sub {
   display: block;
-  margin-top: 2px;
-  font-size: 12px;
+  margin-top: 3px;
+  font-size: 12.5px;
   line-height: 1.35;
-  color: #a1a1aa;
+  color: #8c8c96;
 }
 
 .onboarding-actions {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: 6px;
+  margin-top: auto;
 }
 
 .onboarding-btn {
   display: block;
   width: 100%;
-  min-height: 50px;
+  min-height: 52px;
   border: 0;
   border-radius: 999px;
   background: #fff;
-  color: #000;
+  color: #09090b;
   text-align: center;
-  font: 600 17px var(--font);
+  font: 600 16.5px var(--font);
+  letter-spacing: -0.01em;
   cursor: pointer;
-  transition: transform 0.12s ease, opacity 0.12s ease;
+  box-shadow: 0 10px 30px rgba(255, 255, 255, 0.12);
+  transition: transform 0.12s ease, opacity 0.12s ease, background 0.16s ease,
+    box-shadow 0.16s ease;
 }
 
 .onboarding-btn:active {
   transform: scale(0.98);
-  opacity: 0.85;
+  opacity: 0.88;
 }
 
 /* Locked until both permissions are on. */
 .onboarding-btn[disabled] {
-  background: rgba(255, 255, 255, 0.16);
-  color: #a1a1aa;
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.38);
+  box-shadow: none;
   cursor: default;
 }
 
@@ -4650,15 +4722,30 @@ html.page-behind .browser {
   opacity: 1;
 }
 
+/* Shown only while Continue is locked, so the grey button explains itself. */
+.onboarding-hint {
+  display: none;
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: #8c8c96;
+  text-align: center;
+}
+
+.onboarding-btn[disabled] + .onboarding-hint {
+  display: block;
+}
+
 .onboarding-skip {
-  min-height: 44px;
-  padding: 0 20px;
+  min-height: 48px;
+  padding: 0 24px;
   border: 0;
   border-radius: 999px;
   background: none;
   color: #a1a1aa;
   font: 500 15px var(--font);
   cursor: pointer;
+  transition: color 0.16s ease;
 }
 
 .onboarding-skip:active {
@@ -4668,7 +4755,10 @@ html.page-behind .browser {
 @media (prefers-reduced-motion: reduce) {
   .onboarding,
   .onboarding-card,
-  .onboarding-btn {
+  .onboarding-row,
+  .onboarding-row-state,
+  .onboarding-btn,
+  .onboarding-skip {
     transition: none;
   }
 }

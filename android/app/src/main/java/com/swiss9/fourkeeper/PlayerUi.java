@@ -30,8 +30,6 @@ final class PlayerUi {
     static final int SURFACE = 0xFF18181B;
     /** Surfaces that float over video stay slightly translucent. */
     static final int FLOATING = 0xE618181B;
-    /** Full-width chrome bands: the app surface at 70 %, so the video still reads. */
-    static final int BAND = 0xB318181B;
 
     private PlayerUi() {
     }
@@ -52,6 +50,12 @@ final class PlayerUi {
         GradientDrawable shape = rounded(color, radiusPx);
         shape.setStroke(strokeWidthPx, strokeColor);
         return shape;
+    }
+
+    /** A legibility scrim over the picture: clear at the top, 50 % black at the bottom. */
+    static GradientDrawable scrim() {
+        return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[] {0x00000000, 0x80000000});
     }
 
     /** A 44dp touch target holding one icon, with a round ripple. */

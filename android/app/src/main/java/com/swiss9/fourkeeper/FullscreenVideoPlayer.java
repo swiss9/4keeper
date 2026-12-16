@@ -45,9 +45,10 @@ import androidx.core.view.WindowInsetsControllerCompat;
  * here: inline playback is never touched.
  *
  * <p>The site's own fullscreen controls are rendered inside the view WebView hands
- * over, so no margin can move them. The rail therefore goes into the letterbox
- * under the picture when that space can hold it, and stacks under the header when
- * it cannot.
+ * over, so no margin can move them. The chrome therefore floats over the picture,
+ * Quetta-style: the header row at the top, the rail at the bottom edge, the
+ * transport centred on the picture. While visible it may cover the site's own
+ * controls; the auto-hide resolves that and hidden chrome takes no touch.
  *
  * <p>Independent of {@link InlineVideoToolbar}: both read {@link VideoSession},
  * neither references the other.
@@ -61,6 +62,8 @@ public final class FullscreenVideoPlayer extends FrameLayout {
     private static final float BRIGHTNESS_OVERRIDE_NONE = -1f;
 
     private static final int HEADER_H = 52;
+    private static final int HEADER_SCRIM_H = 100;
+    private static final int RAIL_SCRIM_H = 120;
     private static final int SEEK_H = 36;
     private static final int ROW_H = 44;
     private static final int RAIL_H = SEEK_H + ROW_H;
@@ -123,9 +126,11 @@ public final class FullscreenVideoPlayer extends FrameLayout {
     };
 
     private FrameLayout videoSlot;
+    private FrameLayout headerScrim;
     private FrameLayout header;
     private LinearLayout transport;
     private LinearLayout rail;
+    private FrameLayout railScrim;
     private LinearLayout speedRow;
     private LinearLayout moreMenu;
     private FrameLayout lockButton;
@@ -196,10 +201,15 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         addView(videoSlot, new LayoutParams(
             LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
-        /* Header: back, title, overflow in one full-width band at the picture's top. */
+        /* Header: back, title, overflow as a floating row over the picture. */
+        headerScrim = new FrameLayout(context);
+        headerScrim.setBackground(PlayerUi.scrim());
+        LayoutParams headerScrimParams = new LayoutParams(
+            LayoutParams.MATCH_PARENT, PlayerUi.dp(context, HEADER_SCRIM_H));
+        headerScrimParams.gravity = Gravity.TOP | Gravity.START;
+        addView(headerScrim, headerScrimParams);
+
         header = new FrameLayout(context);
-        header.setBackgroundColor(PlayerUi.BAND);
-        header.setElevation(PlayerUi.dp(context, 6));
         header.setClickable(true);
         titleView = PlayerUi.text(context, 16, PlayerUi.PRIMARY, false);
         titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
@@ -245,22 +255,22 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         lockParams.rightMargin = PlayerUi.dp(context, 10);
         addView(lockButton, lockParams);
 
-        /* Centre: back 10 s, play/pause, forward 10 s on dark discs. */
+        /* Centre: back 10 s, play/pause, forward 10 s, plain white over the picture. */
         transport = new LinearLayout(context);
         transport.setOrientation(LinearLayout.HORIZONTAL);
         transport.setGravity(Gravity.CENTER_VERTICAL);
         transport.setClickable(true);
-        FrameLayout rewind = PlayerUi.iconButton(context, "rewind", 48, 0x59000000,
+        FrameLayout rewind = PlayerUi.iconButton(context, "rewind", 48,
             v -> seekBy(-SEEK_STEP_MS));
         rewind.setContentDescription("Back 10 seconds");
         transport.addView(rewind);
-        FrameLayout play = PlayerUi.iconButton(context, "play", 72, 0x8C000000, v -> togglePlay());
+        FrameLayout play = PlayerUi.iconButton(context, "play", 72, v -> togglePlay());
         playIcon = (PlayerUi.IconView) play.getChildAt(0);
         LinearLayout.LayoutParams playParams = new LinearLayout.LayoutParams(
             PlayerUi.dp(context, 72), PlayerUi.dp(context, 72));
         playParams.setMargins(PlayerUi.dp(context, 20), 0, PlayerUi.dp(context, 20), 0);
         transport.addView(play, playParams);
-        FrameLayout forward = PlayerUi.iconButton(context, "forward", 48, 0x59000000,
+        FrameLayout forward = PlayerUi.iconButton(context, "forward", 48,
             v -> seekBy(SEEK_STEP_MS));
         forward.setContentDescription("Forward 10 seconds");
         transport.addView(forward);
@@ -270,10 +280,15 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         addView(transport, transportParams);
 
         /* Rail: full-width seekbar, then time on the left and utilities on the right. */
+        railScrim = new FrameLayout(context);
+        railScrim.setBackground(PlayerUi.scrim());
+        LayoutParams railScrimParams = new LayoutParams(
+            LayoutParams.MATCH_PARENT, PlayerUi.dp(context, RAIL_SCRIM_H));
+        railScrimParams.gravity = Gravity.BOTTOM | Gravity.START;
+        addView(railScrim, railScrimParams);
+
         rail = new LinearLayout(context);
         rail.setOrientation(LinearLayout.VERTICAL);
-        rail.setBackgroundColor(PlayerUi.BAND);
-        rail.setElevation(PlayerUi.dp(context, 6));
         rail.setClickable(true);
         seekBar = new SeekBar(context);
         seekBar.setMax(1000);
@@ -343,7 +358,7 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         speedRow.setLayoutParams(speedParams);
         addView(speedRow);
 
-        /* Overflow menu under the more button. */
+        /* Overflow menu: opens upward above the rail. */
         moreMenu = new LinearLayout(context);
         moreMenu.setOrientation(LinearLayout.VERTICAL);
         moreMenu.setBackground(PlayerUi.rounded(0xE618181B, PlayerUi.dp(context, 14),
@@ -363,7 +378,7 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         addMenuRow(context, "Exit fullscreen", v -> requestClose());
         LayoutParams menuParams = new LayoutParams(
             PlayerUi.dp(context, 180), LayoutParams.WRAP_CONTENT);
-        menuParams.gravity = Gravity.TOP | Gravity.END;
+        menuParams.gravity = Gravity.BOTTOM | Gravity.END;
         menuParams.rightMargin = PlayerUi.dp(context, 8);
         addView(moreMenu, menuParams);
 
@@ -408,7 +423,7 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         unlockButton.setVisibility(GONE);
         addView(unlockButton);
 
-        chrome = new View[] {header, transport, rail, lockButton};
+        chrome = new View[] {headerScrim, header, transport, railScrim, rail, lockButton};
 
         /* Cutouts move the usable picture; the chrome follows. */
         setOnApplyWindowInsetsListener((view, windowInsets) -> {
@@ -515,10 +530,11 @@ public final class FullscreenVideoPlayer extends FrameLayout {
     /* ---------------------------------------------------------- geometry --- */
 
     /**
-     * Places the chrome around the actual picture. The site's own controls live
-     * in the hosted view and cannot be moved, so the rail takes the letterbox
-     * under the picture when that space fits it and otherwise stacks under the
-     * header; the transport stays centred on the picture, clear of both.
+     * Places the chrome over the picture, Quetta-style: the header row and its
+     * scrim at the safe top, the rail and its scrim at the bottom edge, the
+     * transport centred on the picture, the menu and chips opening upward above
+     * the rail. One placement for every screen: the chrome floats over the video
+     * and over the site's own controls while it is visible.
      */
     private void applyChromeGeometry() {
         if (finished || getWidth() == 0 || getHeight() == 0) return;
@@ -529,6 +545,7 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         int headerH = PlayerUi.dp(activity, HEADER_H);
         int railH = PlayerUi.dp(activity, RAIL_H);
         int headerTop = insetTop;
+        int railTop = height - insetBottom - railH;
 
         LayoutParams headerParams = (LayoutParams) header.getLayoutParams();
         if (headerParams.topMargin != headerTop) {
@@ -536,12 +553,22 @@ public final class FullscreenVideoPlayer extends FrameLayout {
             header.setLayoutParams(headerParams);
         }
 
-        boolean atBottom = height - content.bottom - insetBottom >= railH + gap;
-        int railTop = atBottom ? height - insetBottom - railH : headerTop + headerH;
+        LayoutParams headerScrimParams = (LayoutParams) headerScrim.getLayoutParams();
+        if (headerScrimParams.topMargin != headerTop) {
+            headerScrimParams.topMargin = headerTop;
+            headerScrim.setLayoutParams(headerScrimParams);
+        }
+
         LayoutParams railParams = (LayoutParams) rail.getLayoutParams();
         if (railParams.topMargin != railTop) {
             railParams.topMargin = railTop;
             rail.setLayoutParams(railParams);
+        }
+
+        LayoutParams railScrimParams = (LayoutParams) railScrim.getLayoutParams();
+        if (railScrimParams.bottomMargin != insetBottom) {
+            railScrimParams.bottomMargin = insetBottom;
+            railScrim.setLayoutParams(railScrimParams);
         }
 
         int clusterW = PlayerUi.dp(activity, TRANSPORT_W);
@@ -554,24 +581,24 @@ public final class FullscreenVideoPlayer extends FrameLayout {
         top = Math.max(minTop, Math.min(top, maxTop));
         setPosition(transport, left, top);
 
+        /* The menu and the speed chips open upward, above the rail. */
+        int menuBottom = height - railTop + gap;
         LayoutParams menuParams = (LayoutParams) moreMenu.getLayoutParams();
-        int menuTop = headerTop + headerH - PlayerUi.dp(activity, 4);
-        if (menuParams.topMargin != menuTop) {
-            menuParams.topMargin = menuTop;
+        if (menuParams.gravity != (Gravity.BOTTOM | Gravity.END)
+            || menuParams.bottomMargin != menuBottom || menuParams.topMargin != 0) {
+            menuParams.gravity = Gravity.BOTTOM | Gravity.END;
+            menuParams.topMargin = 0;
+            menuParams.bottomMargin = menuBottom;
             moreMenu.setLayoutParams(menuParams);
         }
 
+        int chipsBottom = height - railTop + PlayerUi.dp(activity, 10);
         LayoutParams speedParams = (LayoutParams) speedRow.getLayoutParams();
-        int speedGravity = atBottom
-            ? Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL
-            : Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-        int speedTop = atBottom ? 0 : railTop + railH + PlayerUi.dp(activity, 10);
-        int speedBottom = atBottom ? height - railTop + PlayerUi.dp(activity, 10) : 0;
-        if (speedParams.gravity != speedGravity || speedParams.topMargin != speedTop
-            || speedParams.bottomMargin != speedBottom) {
-            speedParams.gravity = speedGravity;
-            speedParams.topMargin = speedTop;
-            speedParams.bottomMargin = speedBottom;
+        if (speedParams.gravity != (Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL)
+            || speedParams.topMargin != 0 || speedParams.bottomMargin != chipsBottom) {
+            speedParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            speedParams.topMargin = 0;
+            speedParams.bottomMargin = chipsBottom;
             speedRow.setLayoutParams(speedParams);
         }
     }

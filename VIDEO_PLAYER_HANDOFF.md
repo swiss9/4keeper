@@ -823,3 +823,61 @@ WebView, a real site player or a finger does.
    Quetta-style layout).
 7. Brightness / volume drags, hidden-chrome horizontal seek drag, split-screen resize: chrome
    re-places itself without overlap.
+
+---
+
+## 19. Quetta-style overlay redesign (§18 rejected)
+
+### 19.1 Why §18 was rejected
+
+The user rejected commit `3257a5c` with screenshots. On the common case — a 16:9 landscape
+picture that fills the phone's height (YouTube fullscreen) — there is no letterbox under the
+picture, so `applyChromeGeometry` took its `atBottom == false` branch and stacked the rail
+directly under the 52 dp header. Result: two opaque `#B318181B` bands about 132 dp tall over the
+top third of the screen, the transport pushed inside that stack and the picture squeezed below it.
+The adaptive "dodge the site's controls" rule is repealed.
+
+### 19.2 Target layout (Quetta)
+
+| Part | Placement |
+|---|---|
+| Header | Back chevron, centred title, more button: a floating row at the very top, over the picture. No opaque band. A top-to-bottom gradient scrim (transparent → 50 % black, 100 dp) sits behind the row for legibility |
+| Rail | **Always at the bottom edge, over the picture.** Full-width 36 dp SeekBar, then time `0:08 / 6:06` left, speed and mute right. A bottom gradient scrim (transparent → 50 % black, 120 dp) rises from the bottom edge. No `atBottom` branch, one placement only |
+| Transport | Rewind / play / forward centred on the picture rect, plain white icons, no background discs |
+| Lock | Unchanged: 44 dp circle at the right edge, vertical centre |
+| More menu, speed chips | Re-anchored to the rail: both open upward above it |
+
+### 19.3 Accepted trade-off (explicit, and deliberate)
+
+While our chrome is visible it may cover the site's own controls (for example YouTube's bottom
+bar). That is what Quetta does too. The 3.2 s auto-hide resolves it, and hidden chrome stays
+`INVISIBLE`, so it takes no touch. **Do not detect or dodge the site's controls** — the §18
+letterbox-dodging rule is repealed.
+
+### 19.4 Scope
+
+Changed: `FullscreenVideoPlayer.java` (single bottom placement, gradient scrims, transparent
+header and rail, upward menu and chips), `PlayerUi.java` (gradient scrim helper).
+
+Unchanged on purpose: the gesture pipeline (`onInterceptTouchEvent` drag-only), brightness /
+volume / seek gestures, lock grab, the 3.2 s auto-hide and 500 ms ticker, session wiring,
+`InlineVideoToolbar`, back / orientation / system-bars restore, the single playback engine and the
+no-new-touch-interception rule. The PiP button stays out of scope.
+
+### 19.5 PLANNED — 2026-12-06
+
+| # | Step | Done when |
+|---|---|---|
+| 1 | Read §15–§18 and the current `FullscreenVideoPlayer` / `PlayerUi` / `geometry_check.py` | layout maths and the rejected branch understood |
+| 2 | Append this §19 with a PLANNED entry | commit pushed |
+| 3 | `PlayerUi`: add a `scrim()` gradient helper | compiles, no colour literals duplicated in the player |
+| 4 | `FullscreenVideoPlayer`: header row transparent + 100 dp top scrim; rail transparent + 120 dp bottom scrim; transport plain white, no discs; rail, menu and chips placed from the bottom edge only; delete the `atBottom` branch | `applyChromeGeometry` has one placement |
+| 5 | Rewrite `.harness/tmp/geometry_check.py` for the single bottom placement: rail always at `H - insetBottom - RAIL_H`, header row and both scrims on screen, transport centred on the picture and clear of rail and header, lock clear, chips and menu opening upward above the rail | script exits 0 with all checks passing |
+| 6 | `javac` type-check against the API 36 `android.jar` with the existing androidx stubs | 0 errors |
+| 7 | Commit, push to `main`, watch the `Build Android APK` run | CI SUCCESS on the final commit |
+| 8 | Append a DONE entry with real hashes, check counts, CI run URL and `app-debug` artifact link | §19 complete, `git status` clean |
+
+**Risks.** Our rail now always covers the bottom of the picture while visible, including
+YouTube's own bar; that is accepted above. The gradient scrims must stay non-clickable so a tap on
+the picture still reaches the page. No real-device pass is possible from this environment; the
+device list goes in the DONE entry.

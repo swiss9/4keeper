@@ -1,5 +1,7 @@
 # 4Keeper — Video Player Overhaul: Session Handoff
 
+**Latest session (§18): fullscreen player UI redesign — commit `3257a5c`, CI run `49781877994` SUCCESS; device pass not done.**
+
 **Read this file completely before touching code.** It is the only continuity between three
 separate AI sessions. Verify every claim here against the repository before relying on it.
 
@@ -695,3 +697,129 @@ Checked in the browser preview at phone width in both states.
    "On"; Continue unlocks once both rows are green.
 2. Dashboard and browser taps respond again (this was the same touch-swallow bug).
 3. With a video playing, the inline pill still drags and its three buttons still work.
+
+---
+
+## 18. Fullscreen player UI redesign (Quetta-inspired, adaptive) — commit `3257a5c`
+
+### 18.1 Request, and what was read first
+
+Replace the two floating pills with a cohesive fullscreen player like the Quetta reference,
+**without** breaking site controls, without a second engine and without global touch
+interception. Read before editing: `FullscreenVideoPlayer.java` (both pills at the top: close |
+title | lock, then play | time | seekbar | speed), `PlayerUi.java`, `InlineVideoToolbar.java`,
+`VideoSession.java`, `4k-session.js`, §15–§17 and the device-pass-1 evidence in §16.
+
+### 18.2 Who owns the overlapping controls (the investigation asked for)
+
+- `TabChromeClient.onShowCustomView` (`EmbeddedWebViewPlugin.java:2295`) hands the site's own
+  fullscreen view to `FullscreenVideoPlayer.show`. `hostPage` adds it `MATCH_PARENT` into
+  `videoSlot`; our chrome is a **sibling above it** in the same decor view. Every control the
+  site draws in fullscreen (YouTube's bottom bar, centre play, top title strip) is painted
+  inside that page view and positioned by the site's CSS. **No margin or offset of ours can
+  move it** — only our own views can be moved out of its way. Changing margins alone was never
+  going to fix it.
+- What made "entering landscape through the site's own button" look worse: the site enters
+  fullscreen while the window is still portrait; `hostPage` then asks for `SENSOR_LANDSCAPE`
+  (portrait videos keep the phone's rotation, `f1555b9`). The page re-reports its visible video
+  rect in the rotated viewport, but the old `updateContentBox()` ignored that report and assumed
+  a **centred letterbox of the intrinsic video size**. Where the site crops or sizes the video
+  itself, that assumption puts our chrome somewhere other than the picture the site is drawing.
+- Conclusion used for the layout: the site's controls stay put, so our chrome goes only where
+  the site is not drawing — the letterbox below the picture when that space fits it, otherwise
+  the top strip (the only band §16.2 found reliably clear of YouTube's bar, which reaches up to
+  roughly two thirds of the picture from the bottom).
+
+### 18.3 What changed (2 files, +384 / −129)
+
+`FullscreenVideoPlayer.java` (1121 lines) — all chrome rebuilt; gestures, lifecycle, session
+wiring and every system-level restore are the previous code, carried over.
+
+| Area | Before | After |
+|---|---|---|
+| Top | pill: X, title, lock | 52 dp full-width band `#B318181B`: back chevron (left, 44 dp), centred 16 sp medium title (ellipsized between 54 dp insets), overflow "more" (right, 44 dp) |
+| Lock | inside the top pill | own 44 dp round button, right edge, vertical centre (`#6618181B` + hairline ring, ripple). Unlock stays on the left edge while locked (§16.2 #1 kept) |
+| Centre | play + time + seekbar + speed in a second pill | 44 dp rewind 10 s, 72 dp play/pause (`#8C000000` disc), 44 dp forward 10 s (`#59000000` discs); centred on the picture rect, clamped between the bands and inside the screen |
+| Rail | (was the same pill) | full-width 80 dp band `#B318181B`: 36 dp SeekBar full width (`splitTrack=false`, 16 dp side padding, white progress + thumb), 44 dp row: mono 12 sp time `0:13 / 6:06` left; 13 sp bold speed (opens chips), 44 dp mute right |
+| Speed chips | centred under the pills | same 6 chips (46 dp, 13 sp, `FLOATING` pill), anchored against the rail: above it when the rail is at the bottom, under it when stacked |
+| More | did not exist | 180 dp card (`#E618181B`, 14 dp radius, hairline, 3 × 44 dp rows): Playback speed, Mute/Unmute (label follows the session), Exit fullscreen |
+| HUD | centre card | unchanged |
+
+Adaptive placement (`applyChromeGeometry`, the only rule that decides where the rail goes):
+
+```
+bottomFree = height - content.bottom - insetBottom
+atBottom   = bottomFree >= railHeight(80 dp) + 8 dp
+railTop    = atBottom ? height - insetBottom - railHeight : insetTop + headerHeight
+```
+
+- Rail at the screen's bottom inside the letterbox when it fits → **nothing of ours covers the
+  picture at all** (the Quetta-style bottom layout; happens for portrait / 4:3 / square pictures
+  in landscape and other letterboxed cases).
+- Otherwise it stacks directly under the header band as one continuous 132 dp top band.
+- `content` (the picture box) now comes from the page-reported video rect
+  (`l/t/w/h` × `pageWidth/Height` from `4k-session.js`) when it covers at least half the view in
+  both axes; a stale pre-fullscreen rect is ignored and the old intrinsic letterbox is used.
+- Transport, lock, menu and chips are clamped so none of them can land on the bands or off
+  screen on short/wide windows.
+- Bands are `clickable` no-ops (consume taps in their own area; previous pills let taps through
+  to the site underneath) and `INVISIBLE` while hidden, so hidden chrome takes no touch. The
+  hidden-area tap still toggles our chrome and the rest of the picture still goes to the page.
+
+`PlayerUi.java` (242 lines) — `BAND` colour (surface at 70 %), `iconButton(…, float sizeDp,
+int fill, listener)` overload with a circular translucent fill, new glyphs `back`, `more`,
+`rewind`, `forward`, `volume`, `mute`. Existing icons unchanged.
+
+**Preserved, unchanged:** touch model (`onInterceptTouchEvent` takes only drags, taps reach the
+page), brightness / volume / horizontal-seek gestures, lock grab (`lockedGrab`), 3.2 s auto-hide
++ 500 ms ticker, landscape only for a landscape video, `onShowCustomView` /
+`onHideCustomView` contract, Back dispatcher + 700 ms fallback, brightness / orientation /
+system-bars restore, `VideoSession` wiring (no new session commands — `seekBy` and `mute`
+already existed in `4k-session.js`), `InlineVideoToolbar` untouched, no `MODE_NATIVE`, no new
+touch interception.
+
+Not added on purpose: PiP in the fullscreen chrome — PiP keeps the decor view, so the player
+would need to hide itself in `setPipMode` (`EmbeddedWebViewPlugin.java:587`) first; out of
+scope for a visual redesign.
+
+### 18.4 Verification actually performed
+
+| Check | Result |
+|---|---|
+| `javac` type-check against API 36 `android.jar` + minimal androidx stubs (PlayerUi, VideoSession, InlineVideoToolbar, FullscreenVideoPlayer) | **clean**, 19 classes, 0 errors. (`MediaPlaybackService` excluded — its androidx.media jars are not present here; it was not touched.) |
+| Placement maths `.harness/tmp/geometry_check.py` (mirror of `applyChromeGeometry`) | **1721/1721** — 8 window sizes × 5 picture shapes × 3 inset sets: bands fit, bottom rail clears the picture, transport stays picture-centred and inside its free band, lock clear of transport and rail, chips and menu fit |
+| `node --check` on `4k-session.js` and `4k-sniffer.js` | clean (both unchanged) |
+| HTML mock of both placements, `.harness/tmp/player-mock.html` (screenshot `.harness/screenshots/20261216_172945.jpg`) | proportions and readability checked at 800×360 dp; not the real app |
+| CI `Build Android APK` run `49781877994` on `3257a5c` | **SUCCESS**, artifact `app-debug` 43.8 MB |
+| Real device (install, touch, YouTube fullscreen, rotation) | **NOT performed** — no Shizuku / root / adb here; the CI APK was not installed |
+
+The maths check and the compile prove bounds and syntax only. They cannot prove what a real
+WebView, a real site player or a finger does.
+
+### 18.5 Known limits
+
+- On the common case (a 16:9 or wider picture filling a landscape phone's height) the rail
+  **stacks at the top**, not the bottom: the letterbox has no free space and YouTube's own bar
+  owns the bottom band (§16.2). The Quetta-style bottom rail appears only when the picture
+  leaves ≥ 88 dp under it.
+- The centre transport and the 132 dp top band can still visually share space with the site's
+  own controls while both are visible (YouTube draws a centre play button and a top title
+  strip). They cannot be moved; ours hide after 3.2 s, and the hidden ones are `INVISIBLE`.
+- Taps on our visible bands are now consumed instead of falling through to the site.
+- Not verified on any real screen size: dp breakpoints (e.g. 720 dp-tall landscape) are only
+  covered by the maths check.
+
+### 18.6 Device checklist — NOT performed
+
+1. YouTube fullscreen via the site's own button, phone rotates: site's bar untouched, our
+   header + rail at the top, transport centred on the picture, lock at right middle.
+2. Exit with our back chevron, hardware Back, and the site's own exit; re-enter twice.
+3. Play/pause, ±10 s, seekbar drag + thumb, time text, speed chips (0.5–2×), mute (icon and
+   the menu label follow the session).
+4. More menu opens under its button, closes on an outside tap; speed chips close on outside
+   tap; auto-hide stays off while either is open.
+5. Lock: chrome hides, unlock appears at the left edge and responds; unlock restores chrome.
+6. Portrait or 4:3 video in fullscreen: rail sits at the bottom inside the letterbox (the
+   Quetta-style layout).
+7. Brightness / volume drags, hidden-chrome horizontal seek drag, split-screen resize: chrome
+   re-places itself without overlap.

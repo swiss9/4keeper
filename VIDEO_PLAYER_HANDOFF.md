@@ -1,6 +1,6 @@
 # 4Keeper — Video Player Overhaul: Session Handoff
 
-**Latest session (§18): fullscreen player UI redesign — commit `3257a5c`, CI run `49781877994` SUCCESS; device pass not done.**
+**Latest session (§19): Quetta-style fullscreen overlay — commits `39c4877`, `66cacd2` and the handoff commit, CI run `49786842335` SUCCESS; device pass not done.**
 
 **Read this file completely before touching code.** It is the only continuity between three
 separate AI sessions. Verify every claim here against the repository before relying on it.
@@ -881,3 +881,59 @@ no-new-touch-interception rule. The PiP button stays out of scope.
 YouTube's own bar; that is accepted above. The gradient scrims must stay non-clickable so a tap on
 the picture still reaches the page. No real-device pass is possible from this environment; the
 device list goes in the DONE entry.
+
+### 19.6 DONE — 2026-12-06
+
+| | |
+|---|---|
+| Plan commit | `39c4877` — handoff §19 PLANNED entry |
+| Implementation commit | `66cacd2` — Fullscreen player: Quetta-style overlay with gradient scrims |
+| Handoff commit | the commit that adds this DONE entry |
+| CI run | **run `49786842335` on `66cacd2`: SUCCESS** — https://github.com/swiss9/4keeper/actions/runs/49786842335 |
+| Artifact | `app-debug` (id `16994177270`, 45 939 788 bytes) — https://github.com/swiss9/4keeper/actions/runs/49786842335/artifacts |
+| `javac` type-check | API 36 `android.jar` + existing androidx stubs (`VideoSession`, `PlayerUi`, `InlineVideoToolbar`, `FullscreenVideoPlayer`): **clean, 19 classes, 0 errors** |
+| Layout-maths check | `.harness/tmp/geometry_check.py` rewritten for the single bottom placement: **2382/2382 checks passed** (8 screens × 5 picture shapes × 3 inset pairs) |
+| Device pass | **NOT performed** — checklist below |
+
+What changed (2 files, +67 / −34):
+
+- `PlayerUi.java`: new `scrim()` gradient (transparent → 50 % black). The opaque `BAND` colour
+  is deleted; no full-width opaque band remains in the player.
+- `FullscreenVideoPlayer.java`:
+  - Header is a floating row at the safe top over the picture with a 100 dp gradient scrim
+    behind it (background and elevation removed).
+  - Rail is **always** at the bottom edge over the picture (`height - insetBottom - RAIL_H`)
+    with a 120 dp gradient scrim rising from the bottom; the `atBottom` branch and the
+    header-stacked placement are gone.
+  - Transport stays centred on the picture rect; rewind / play / forward are plain white icons
+    with no background discs.
+  - More menu and speed chips are bottom-anchored and open upward above the rail (`railTop - 8`
+    and `railTop - 10`).
+  - Both scrims are part of the chrome array, so they fade and auto-hide with the controls, and
+    they are not clickable, so a tap on the picture still reaches the page.
+- Unchanged: gesture pipeline (`onInterceptTouchEvent` drag-only), brightness / volume / seek
+  gestures, lock (44 dp circle, right edge, vertical centre, unlock on the left), 3.2 s auto-hide
+  and 500 ms ticker, session wiring, `InlineVideoToolbar`, back / orientation / system-bars
+  restore, single playback engine, no new touch interception. PiP stays out of scope.
+
+Accepted trade-off, restated: while our chrome is visible it can cover the site's own controls
+(e.g. YouTube's bottom bar); the 3.2 s auto-hide resolves it and hidden chrome is `INVISIBLE`, so
+it takes no touch. No site-control detection or dodging exists any more.
+
+#### Device checklist — NOT performed
+
+1. YouTube fullscreen via the site's own button, phone rotates: header row at the very top over
+   the picture (no opaque band), rail at the bottom over the picture, transport centred on the
+   picture, lock at the right middle.
+2. Exit with our back chevron, hardware Back, and the site's own exit; re-enter twice.
+3. Play/pause, ±10 s, seekbar drag + thumb, time text, speed chips (0.5–2×), mute (icon and the
+   menu label follow the session).
+4. More menu opens upward above the rail, closes on an outside tap; speed chips open upward
+   above the rail and close on an outside tap; auto-hide stays off while either is open.
+5. Lock: chrome hides, unlock appears at the left edge and responds; unlock restores chrome.
+6. Portrait or 4:3 video in fullscreen: rail still at the bottom edge over the picture.
+7. Brightness / volume drags, hidden-chrome horizontal seek drag, split-screen resize: chrome
+   re-places itself without overlap.
+
+**Open risk:** no real device has run this layout yet; the maths check covers bounds only, not
+how the gradient scrims read on an OLED screen or how the WebView draws them over real video.

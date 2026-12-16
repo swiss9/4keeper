@@ -30,6 +30,8 @@ final class PlayerUi {
     static final int SURFACE = 0xFF18181B;
     /** Surfaces that float over video stay slightly translucent. */
     static final int FLOATING = 0xE618181B;
+    /** Full-width chrome bands: the app surface at 70 %, so the video still reads. */
+    static final int BAND = 0xB318181B;
 
     private PlayerUi() {
     }
@@ -54,6 +56,12 @@ final class PlayerUi {
 
     /** A 44dp touch target holding one icon, with a round ripple. */
     static FrameLayout iconButton(Context context, String icon, float sizeDp, View.OnClickListener click) {
+        return iconButton(context, icon, sizeDp, 0, click);
+    }
+
+    /** Same touch target with a translucent fill of its own (centre transport). */
+    static FrameLayout iconButton(Context context, String icon, float sizeDp, int fill,
+                                  View.OnClickListener click) {
         FrameLayout button = new FrameLayout(context);
         int size = dp(context, sizeDp);
         button.setLayoutParams(new FrameLayout.LayoutParams(size, size));
@@ -69,7 +77,8 @@ final class PlayerUi {
         button.addView(glyph);
         GradientDrawable mask = rounded(Color.WHITE, size / 2f);
         button.setBackground(new RippleDrawable(
-            ColorStateList.valueOf(0x33FFFFFF), null, mask));
+            ColorStateList.valueOf(0x33FFFFFF),
+            fill == 0 ? null : rounded(fill, size / 2f), mask));
         button.setOnClickListener(click);
         return button;
     }
@@ -137,7 +146,52 @@ final class PlayerUi {
                 canvas.drawRoundRect(box, stroke, stroke, paint);
                 return;
             }
-            if ("close".equals(icon)) {
+            if ("back".equals(icon)) {
+                path.moveTo(cx + r * 0.42f, cy - r * 0.85f);
+                path.lineTo(cx - r * 0.42f, cy);
+                path.lineTo(cx + r * 0.42f, cy + r * 0.85f);
+            } else if ("more".equals(icon)) {
+                paint.setStyle(Paint.Style.FILL);
+                float dot = stroke * 0.95f;
+                canvas.drawCircle(cx, cy - r * 0.85f, dot, paint);
+                canvas.drawCircle(cx, cy, dot, paint);
+                canvas.drawCircle(cx, cy + r * 0.85f, dot, paint);
+                return;
+            } else if ("rewind".equals(icon) || "forward".equals(icon)) {
+                float direction = "forward".equals(icon) ? 1f : -1f;
+                paint.setStyle(Paint.Style.FILL);
+                for (int i = 0; i < 2; i++) {
+                    float start = cx + direction * r * (i == 0 ? -0.9f : 0.02f);
+                    path.reset();
+                    path.moveTo(start, cy - r * 0.7f);
+                    path.lineTo(start + direction * r * 0.82f, cy);
+                    path.lineTo(start, cy + r * 0.7f);
+                    path.close();
+                    canvas.drawPath(path, paint);
+                }
+                return;
+            } else if ("volume".equals(icon) || "mute".equals(icon)) {
+                path.moveTo(cx - r * 0.95f, cy - r * 0.3f);
+                path.lineTo(cx - r * 0.5f, cy - r * 0.3f);
+                path.lineTo(cx - r * 0.05f, cy - r * 0.8f);
+                path.lineTo(cx - r * 0.05f, cy + r * 0.8f);
+                path.lineTo(cx - r * 0.5f, cy + r * 0.3f);
+                path.lineTo(cx - r * 0.95f, cy + r * 0.3f);
+                path.close();
+                canvas.drawPath(path, paint);
+                path.reset();
+                if ("volume".equals(icon)) {
+                    path.addArc(new RectF(cx - r * 0.1f, cy - r * 0.45f,
+                        cx + r * 1.1f, cy + r * 0.45f), -45f, 90f);
+                } else {
+                    path.moveTo(cx + r * 0.25f, cy - r * 0.3f);
+                    path.lineTo(cx + r * 0.95f, cy + r * 0.3f);
+                    path.moveTo(cx + r * 0.95f, cy - r * 0.3f);
+                    path.lineTo(cx + r * 0.25f, cy + r * 0.3f);
+                }
+                canvas.drawPath(path, paint);
+                return;
+            } else if ("close".equals(icon)) {
                 path.moveTo(cx - r * 0.75f, cy - r * 0.75f);
                 path.lineTo(cx + r * 0.75f, cy + r * 0.75f);
                 path.moveTo(cx + r * 0.75f, cy - r * 0.75f);
